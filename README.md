@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <strong>Live Demo:</strong> <em>Pending deployment URL</em>
+  <a href="https://mhada-vault.vercel.app"><strong>Live Demo: https://mhada-vault.vercel.app</strong></a>
 </p>
 
 ---
