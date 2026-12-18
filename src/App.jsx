@@ -1,25 +1,52 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import { Search, X, Upload, CheckCircle2, AlertCircle } from 'lucide-react';
+import JSZip from 'jszip';
+import {
+  Search,
+  X,
+  Upload,
+  CheckCircle2,
+  AlertCircle,
+  Camera,
+  FolderArchive,
+  Link2,
+  Loader2,
+} from 'lucide-react';
 import LoginScreen from './components/LoginScreen.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import TopBar from './components/TopBar.jsx';
+import CommandPalette from './components/CommandPalette.jsx';
 import { MlaGrid, WorkGrid, DocumentGrid } from './components/FolderGrid.jsx';
-import { AddMlaModal, AddWorkModal, ConfirmDeleteModal } from './components/Modals.jsx';
+import {
+  AddMlaModal,
+  AddWorkModal,
+  UploadFilesModal,
+  ConfirmDeleteModal,
+} from './components/Modals.jsx';
 import DocumentViewerModal from './components/DocumentViewerModal.jsx';
 import {
   listMlas,
+  getMlaById,
   saveMla,
   getMlaByDriveId,
   deleteMlaCascade,
   listWorksByMla,
+  getWorkById,
   saveWork,
   getWorkByDriveId,
   deleteWorkCascade,
   listDocumentsByWork,
+  getDocumentById,
   saveDocument,
+  updateDocumentStageTag,
   getDocumentByDriveId,
+  getDocumentBlob,
+  cacheDocumentBlob,
   hasCachedBlob,
   deleteDocument,
+  enqueuePendingUpload,
+  listPendingUploads,
+  removePendingUpload,
+  removePendingUploadsByEntity,
   getVaultCounts,
   getMeta,
   setMeta,
@@ -32,18 +59,37 @@ import {
   ensureSubFolder,
   listDriveChildren,
   uploadFileToDrive,
+  updateDriveFolderMeta,
+  updateDriveFileMeta,
+  downloadDriveFileBlob,
   trashDriveFile,
+  getDriveFolderUrl,
 } from './googleDrive.js';
 import {
   DOC_CATEGORIES,
+  MHADA_STAGE_TAGS,
+  WORK_STATUSES,
   classifyDocument,
   createId,
   formatWorkFolderName,
   parseWorkFolderName,
+  serializeWorkDriveMeta,
+  parseWorkDescriptionMeta,
+  generateCameraPhotoName,
+  sanitizeFilename,
+  getWorkStatusStyles,
 } from './utils.js';
 
 const THEME_KEY = 'mhada-vault-theme';
 const SESSION_MODE_KEY = 'mhada-vault-mode';
+
+function isNetworkFailure(err) {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
+  if (!err) return false;
+  if (err.name === 'TypeError') return true;
+  if (err.status === 0 || err.status >= 500) return true;
+  return /failed to fetch|network|offline/i.test(err.message || '');
+}
 
 export default function App() {
   // Theme state (Light default)
@@ -70,10 +116,17 @@ export default function App() {
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authError, setAuthError] = useState('');
 
-  // Navigation state
+  // Connectivity state
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+
+  // Navigation & filter state
   const [selectedMla, setSelectedMla] = useState(null);
   const [selectedWork, setSelectedWork] = useState(null);
   const [activeFilter, setActiveFilter] = useState(DOC_CATEGORIES.ALL);
+  const [activeStage, setActiveStage] = useState('');
+  const [statusFilter, setStatusFilter] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
@@ -82,24 +135,29 @@ export default function App() {
   const [works, setWorks] = useState([]);
   const [documents, setDocuments] = useState([]);
   const [cachedMap, setCachedMap] = useState({});
-  const [counts, setCounts] = useState({ worksByMla: {}, docsByWork: {} });
+  const [counts, setCounts] = useState({ worksByMla: {}, docsByWork: {}, pendingCount: 0 });
   const [isSyncing, setIsSyncing] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [batchProgress, setBatchProgress] = useState(null); // { label, current, total }
 
   // Modals & notifications
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [showAddMla, setShowAddMla] = useState(false);
   const [showAddWork, setShowAddWork] = useState(false);
+  const [showUploadModal, setShowUploadModal] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [viewerDoc, setViewerDoc] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isZipping, setIsZipping] = useState(false);
   const [toast, setToast] = useState(null);
 
   // PWA Install Prompt
   const [deferredPrompt, setDeferredPrompt] = useState(null);
   const [isInstalled, setIsInstalled] = useState(false);
 
-  const fileInputRef = useRef(null);
+  const cameraInputRef = useRef(null);
   const toastTimerRef = useRef(null);
+  const flushingRef = useRef(false);
 
   const showToast = useCallback((message, type = 'info') => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -125,6 +183,19 @@ export default function App() {
       // Ignore storage errors
     }
   }, [theme]);
+
+  // Global Cmd/Ctrl + K shortcut
+  useEffect(() => {
+    if (!sessionMode) return;
+    const onKeyDown = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowCommandPalette((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [sessionMode]);
 
   // Listen for PWA install prompt
   useEffect(() => {
@@ -213,9 +284,226 @@ export default function App() {
     if (selectedWork) refreshDocuments(selectedWork.id);
   }, [selectedWork, refreshDocuments]);
 
-  // --- Google Drive Sync ---
+  // --- Ensure Drive Hierarchy Helpers ---
+  const resolveRootDriveId = useCallback(
+    async (token) => {
+      const existing = rootDriveId || (await getMeta('rootDriveId'));
+      if (existing) return existing;
+      const rootFolder = await ensureRootVaultFolder(token);
+      setRootDriveId(rootFolder.id);
+      await setMeta('rootDriveId', rootFolder.id);
+      return rootFolder.id;
+    },
+    [rootDriveId]
+  );
+
+  const ensureMlaDriveFolder = useCallback(
+    async (token, mla) => {
+      if (mla.driveId) return mla;
+      const rootId = await resolveRootDriveId(token);
+      const folder = await ensureSubFolder(token, mla.name, rootId);
+      const updated = { ...mla, driveId: folder.id, pendingSync: false };
+      await saveMla(updated);
+      if (selectedMla?.id === updated.id) setSelectedMla(updated);
+      return updated;
+    },
+    [resolveRootDriveId, selectedMla]
+  );
+
+  const ensureWorkDriveFolder = useCallback(
+    async (token, work, mla = null) => {
+      if (work.driveId) return work;
+      const parentMla = mla || (await getMlaById(work.mlaId));
+      if (!parentMla) throw new Error('Parent MLA folder missing.');
+      const syncedMla = await ensureMlaDriveFolder(token, parentMla);
+      const folderName = work.folderName || formatWorkFolderName(work.workId, work.workName);
+      const driveMeta = serializeWorkDriveMeta({
+        status: work.status,
+        financialYear: work.financialYear,
+        estimatedCost: work.estimatedCost,
+      });
+      const folder = await ensureSubFolder(token, folderName, syncedMla.driveId, driveMeta);
+      const updated = { ...work, driveId: folder.id, pendingSync: false };
+      await saveWork(updated);
+      if (selectedWork?.id === updated.id) setSelectedWork(updated);
+      return updated;
+    },
+    [ensureMlaDriveFolder, selectedWork]
+  );
+
+  // --- Offline Queue Flusher ---
+  const flushPendingQueue = useCallback(
+    async (tokenOverride = null, { silent = false } = {}) => {
+      const token = tokenOverride || accessToken;
+      if (!token || flushingRef.current || !navigator.onLine) return 0;
+
+      const queued = await listPendingUploads();
+      if (queued.length === 0) return 0;
+
+      flushingRef.current = true;
+      setIsSyncing(true);
+
+      const priority = { mla: 1, work: 2, doc: 3, work_meta: 4, doc_meta: 5 };
+      queued.sort(
+        (a, b) =>
+          (priority[a.type] || 9) - (priority[b.type] || 9) ||
+          (a.createdAt || 0) - (b.createdAt || 0)
+      );
+
+      let synced = 0;
+      let failed = 0;
+
+      try {
+        for (const item of queued) {
+          try {
+            if (item.type === 'mla') {
+              const mla = await getMlaById(item.entityId);
+              if (!mla) {
+                await removePendingUpload(item.id);
+                continue;
+              }
+              await ensureMlaDriveFolder(token, mla);
+              await removePendingUpload(item.id);
+              synced += 1;
+            } else if (item.type === 'work') {
+              const work = await getWorkById(item.entityId);
+              if (!work) {
+                await removePendingUpload(item.id);
+                continue;
+              }
+              await ensureWorkDriveFolder(token, work);
+              await removePendingUpload(item.id);
+              synced += 1;
+            } else if (item.type === 'doc') {
+              const doc = await getDocumentById(item.entityId);
+              if (!doc) {
+                await removePendingUpload(item.id);
+                continue;
+              }
+              const blob = await getDocumentBlob(doc.id);
+              if (!blob) {
+                await removePendingUpload(item.id);
+                continue;
+              }
+              const work = await getWorkById(doc.workDbId);
+              if (!work) {
+                await removePendingUpload(item.id);
+                continue;
+              }
+              const syncedWork = await ensureWorkDriveFolder(token, work);
+              const fileObj = new File([blob], doc.name, {
+                type: doc.mimeType || blob.type || 'application/octet-stream',
+              });
+              const appProperties = doc.stageTag ? { mhadaStage: doc.stageTag } : undefined;
+              const driveMeta = await uploadFileToDrive(
+                token,
+                fileObj,
+                syncedWork.driveId,
+                appProperties ? { appProperties } : {}
+              );
+              const updatedDoc = {
+                ...doc,
+                driveId: driveMeta.id,
+                webViewLink: driveMeta.webViewLink || null,
+                pendingSync: false,
+                updatedAt: Date.now(),
+              };
+              await saveDocument(updatedDoc);
+              await removePendingUpload(item.id);
+              synced += 1;
+            } else if (item.type === 'work_meta') {
+              const work = await getWorkById(item.entityId);
+              if (!work) {
+                await removePendingUpload(item.id);
+                continue;
+              }
+              const syncedWork = await ensureWorkDriveFolder(token, work);
+              await updateDriveFolderMeta(
+                token,
+                syncedWork.driveId,
+                serializeWorkDriveMeta({
+                  status: work.status,
+                  financialYear: work.financialYear,
+                  estimatedCost: work.estimatedCost,
+                })
+              );
+              await saveWork({ ...syncedWork, pendingSync: false });
+              await removePendingUpload(item.id);
+              synced += 1;
+            } else if (item.type === 'doc_meta') {
+              const doc = await getDocumentById(item.entityId);
+              if (!doc || !doc.driveId) {
+                if (!doc) await removePendingUpload(item.id);
+                continue;
+              }
+              await updateDriveFileMeta(token, doc.driveId, {
+                appProperties: { mhadaStage: doc.stageTag || '' },
+              });
+              await saveDocument({ ...doc, pendingSync: false });
+              await removePendingUpload(item.id);
+              synced += 1;
+            }
+          } catch (err) {
+            failed += 1;
+            if (isNetworkFailure(err)) break;
+          }
+        }
+
+        await refreshMlas();
+        if (selectedMla) await refreshWorks(selectedMla.id);
+        if (selectedWork) await refreshDocuments(selectedWork.id);
+
+        if (!silent && synced > 0) {
+          showToast(
+            `Synced ${synced} queued ${synced === 1 ? 'item' : 'items'} to Google Drive.`,
+            'success'
+          );
+        } else if (!silent && failed > 0) {
+          showToast('Some queued items could not sync yet. Will retry online.', 'error');
+        }
+      } finally {
+        flushingRef.current = false;
+        setIsSyncing(false);
+      }
+      return synced;
+    },
+    [
+      accessToken,
+      ensureMlaDriveFolder,
+      ensureWorkDriveFolder,
+      refreshMlas,
+      refreshWorks,
+      refreshDocuments,
+      selectedMla,
+      selectedWork,
+      showToast,
+    ]
+  );
+
+  // Browser online/offline events + automatic queue flush
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOnline(true);
+      if (sessionMode === 'drive' && accessToken) {
+        flushPendingQueue(accessToken);
+      }
+    };
+    const onOffline = () => {
+      setIsOnline(false);
+      showToast('Offline mode — uploads will be queued locally.', 'info');
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [sessionMode, accessToken, flushPendingQueue, showToast]);
+
+  // --- Google Drive Sync (Pull) ---
   const syncDriveRoot = useCallback(
     async (token) => {
+      if (!navigator.onLine) return;
       setIsSyncing(true);
       try {
         const rootFolder = await ensureRootVaultFolder(token);
@@ -233,6 +521,7 @@ export default function App() {
               id: createId('mla'),
               name: df.name,
               driveId: df.id,
+              pendingSync: false,
               createdAt: df.modifiedTime ? new Date(df.modifiedTime).getTime() : Date.now(),
               updatedAt: df.modifiedTime ? new Date(df.modifiedTime).getTime() : Date.now(),
             });
@@ -250,7 +539,7 @@ export default function App() {
 
   const syncDriveMla = useCallback(
     async (token, mla) => {
-      if (!token || !mla?.driveId) return;
+      if (!token || !mla?.driveId || !navigator.onLine) return;
       setIsSyncing(true);
       try {
         const driveWorkFolders = await listDriveChildren(token, mla.driveId, {
@@ -258,6 +547,7 @@ export default function App() {
         });
         for (const wf of driveWorkFolders) {
           const existing = await getWorkByDriveId(wf.id);
+          const meta = parseWorkDescriptionMeta(wf.description, wf.appProperties);
           if (!existing) {
             const parsed = parseWorkFolderName(wf.name);
             await saveWork({
@@ -266,9 +556,20 @@ export default function App() {
               workId: parsed.workId,
               workName: parsed.workName,
               folderName: wf.name,
+              status: meta.status,
+              financialYear: meta.financialYear,
+              estimatedCost: meta.estimatedCost,
               driveId: wf.id,
+              pendingSync: false,
               createdAt: wf.modifiedTime ? new Date(wf.modifiedTime).getTime() : Date.now(),
               updatedAt: wf.modifiedTime ? new Date(wf.modifiedTime).getTime() : Date.now(),
+            });
+          } else if (!existing.pendingSync) {
+            await saveWork({
+              ...existing,
+              status: existing.status || meta.status,
+              financialYear: existing.financialYear || meta.financialYear,
+              estimatedCost: existing.estimatedCost || meta.estimatedCost,
             });
           }
         }
@@ -284,7 +585,7 @@ export default function App() {
 
   const syncDriveWork = useCallback(
     async (token, work) => {
-      if (!token || !work?.driveId) return;
+      if (!token || !work?.driveId || !navigator.onLine) return;
       setIsSyncing(true);
       try {
         const driveFiles = await listDriveChildren(token, work.driveId, {
@@ -292,6 +593,7 @@ export default function App() {
         });
         for (const file of driveFiles) {
           const existing = await getDocumentByDriveId(file.id);
+          const stageTag = file.appProperties?.mhadaStage || '';
           if (!existing) {
             await saveDocument({
               id: createId('doc'),
@@ -301,10 +603,14 @@ export default function App() {
               mimeType: file.mimeType || 'application/octet-stream',
               size: Number(file.size) || 0,
               category: classifyDocument(file.name, file.mimeType),
+              stageTag,
               driveId: file.id,
               webViewLink: file.webViewLink || null,
+              pendingSync: false,
               updatedAt: file.modifiedTime ? new Date(file.modifiedTime).getTime() : Date.now(),
             });
+          } else if (!existing.pendingSync && stageTag && !existing.stageTag) {
+            await saveDocument({ ...existing, stageTag });
           }
         }
         await refreshDocuments(work.id);
@@ -319,6 +625,11 @@ export default function App() {
 
   const handleManualSync = async () => {
     if (!accessToken) return;
+    if (!navigator.onLine) {
+      showToast('Still offline. Queued items will sync automatically when online.', 'info');
+      return;
+    }
+    const flushed = await flushPendingQueue(accessToken, { silent: true });
     if (viewLevel === 'mla') {
       await syncDriveRoot(accessToken);
     } else if (viewLevel === 'work' && selectedMla) {
@@ -326,7 +637,12 @@ export default function App() {
     } else if (viewLevel === 'docs' && selectedWork) {
       await syncDriveWork(accessToken, selectedWork);
     }
-    showToast('Synced with Google Drive.', 'success');
+    showToast(
+      flushed > 0
+        ? `Synced ${flushed} queued ${flushed === 1 ? 'item' : 'items'} & refreshed Drive.`
+        : 'Synced with Google Drive.',
+      'success'
+    );
   };
 
   // --- Auth Handlers ---
@@ -345,6 +661,7 @@ export default function App() {
       const profile = await fetchGoogleUserProfile(token).catch(() => null);
       setUser(profile);
       await syncDriveRoot(token);
+      await flushPendingQueue(token, { silent: true });
       showToast('Connected to Google Drive.', 'success');
     } catch (err) {
       setAuthError(err?.message || 'Google sign-in failed.');
@@ -376,6 +693,8 @@ export default function App() {
     setSelectedWork(null);
     setSearchQuery('');
     setActiveFilter(DOC_CATEGORIES.ALL);
+    setActiveStage('');
+    setStatusFilter('All');
     try {
       localStorage.removeItem(SESSION_MODE_KEY);
     } catch {
@@ -399,12 +718,15 @@ export default function App() {
     setSelectedWork(null);
     setSearchQuery('');
     setActiveFilter(DOC_CATEGORIES.ALL);
+    setActiveStage('');
+    setStatusFilter('All');
   };
 
   const handleGoMla = () => {
     setSelectedWork(null);
     setSearchQuery('');
     setActiveFilter(DOC_CATEGORIES.ALL);
+    setActiveStage('');
   };
 
   const handleBack = () => {
@@ -420,151 +742,359 @@ export default function App() {
     setSelectedWork(null);
     setSearchQuery('');
     setActiveFilter(DOC_CATEGORIES.ALL);
-    if (accessToken && mla.driveId) {
+    setActiveStage('');
+    setStatusFilter('All');
+    if (accessToken && mla.driveId && navigator.onLine) {
       syncDriveMla(accessToken, mla);
     }
   };
 
-  const handleOpenWork = (work) => {
+  const handleOpenWork = (work, mlaOverride = null) => {
+    if (mlaOverride) setSelectedMla(mlaOverride);
     setSelectedWork(work);
     setSearchQuery('');
     setActiveFilter(DOC_CATEGORIES.ALL);
-    if (accessToken && work.driveId) {
+    setActiveStage('');
+    if (accessToken && work.driveId && navigator.onLine) {
       syncDriveWork(accessToken, work);
     }
+  };
+
+  const handleJumpDoc = (doc, work, mla) => {
+    if (mla) setSelectedMla(mla);
+    if (work) setSelectedWork(work);
+    setSearchQuery('');
+    setActiveFilter(DOC_CATEGORIES.ALL);
+    setActiveStage('');
+    setViewerDoc(doc);
   };
 
   // --- CRUD Handlers ---
   const handleCreateMla = async (name) => {
     setIsSubmitting(true);
     try {
+      const mlaId = createId('mla');
       let driveId = null;
+      let pendingSync = false;
+
       if (sessionMode === 'drive' && accessToken) {
-        const rootId = rootDriveId || (await getMeta('rootDriveId')) || (await ensureRootVaultFolder(accessToken)).id;
-        if (!rootDriveId) {
-          setRootDriveId(rootId);
-          await setMeta('rootDriveId', rootId);
+        if (!navigator.onLine) {
+          pendingSync = true;
+        } else {
+          try {
+            const rootId = await resolveRootDriveId(accessToken);
+            const folder = await ensureSubFolder(accessToken, name, rootId);
+            driveId = folder.id;
+          } catch (err) {
+            if (isNetworkFailure(err)) {
+              pendingSync = true;
+            } else {
+              throw err;
+            }
+          }
         }
-        const folder = await ensureSubFolder(accessToken, name, rootId);
-        driveId = folder.id;
       }
 
       const record = {
-        id: createId('mla'),
+        id: mlaId,
         name,
         driveId,
+        pendingSync,
         createdAt: Date.now(),
         updatedAt: Date.now(),
       };
       await saveMla(record);
+      if (pendingSync) {
+        await enqueuePendingUpload({
+          id: createId('q'),
+          type: 'mla',
+          entityId: mlaId,
+          createdAt: Date.now(),
+        });
+      }
       await refreshMlas();
-      showToast(`Created MLA folder "${name}".`, 'success');
+      showToast(
+        pendingSync
+          ? `Saved "${name}" locally — queued for Drive sync.`
+          : `Created MLA folder "${name}".`,
+        pendingSync ? 'info' : 'success'
+      );
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const handleCreateWork = async ({ workId, workName }) => {
+  const handleCreateWork = async ({
+    workId,
+    workName,
+    status = 'Sanctioned',
+    financialYear = '',
+    estimatedCost = '',
+  }) => {
     if (!selectedMla) return;
     setIsSubmitting(true);
     try {
+      const dbId = createId('work');
       const folderName = formatWorkFolderName(workId, workName);
+      const driveMeta = serializeWorkDriveMeta({ status, financialYear, estimatedCost });
       let driveId = null;
+      let pendingSync = false;
 
       if (sessionMode === 'drive' && accessToken) {
-        let mlaDriveId = selectedMla.driveId;
-        if (!mlaDriveId) {
-          const rootId = rootDriveId || (await getMeta('rootDriveId')) || (await ensureRootVaultFolder(accessToken)).id;
-          const mlaFolder = await ensureSubFolder(accessToken, selectedMla.name, rootId);
-          mlaDriveId = mlaFolder.id;
-          const updatedMla = { ...selectedMla, driveId: mlaDriveId };
-          await saveMla(updatedMla);
-          setSelectedMla(updatedMla);
+        if (!navigator.onLine) {
+          pendingSync = true;
+        } else {
+          try {
+            const syncedMla = await ensureMlaDriveFolder(accessToken, selectedMla);
+            const workFolder = await ensureSubFolder(
+              accessToken,
+              folderName,
+              syncedMla.driveId,
+              driveMeta
+            );
+            driveId = workFolder.id;
+          } catch (err) {
+            if (isNetworkFailure(err)) {
+              pendingSync = true;
+            } else {
+              throw err;
+            }
+          }
         }
-        const workFolder = await ensureSubFolder(accessToken, folderName, mlaDriveId);
-        driveId = workFolder.id;
       }
 
       const record = {
-        id: createId('work'),
+        id: dbId,
         mlaId: selectedMla.id,
         workId,
         workName,
         folderName,
+        status,
+        financialYear,
+        estimatedCost,
         driveId,
+        pendingSync,
         createdAt: Date.now(),
         updatedAt: Date.now(),
       };
       await saveWork(record);
+      if (pendingSync) {
+        await enqueuePendingUpload({
+          id: createId('q'),
+          type: 'work',
+          entityId: dbId,
+          createdAt: Date.now(),
+        });
+      }
       await refreshWorks(selectedMla.id);
-      showToast(`Added work ${workId}.`, 'success');
+      showToast(
+        pendingSync
+          ? `Added work ${workId} locally — queued for Drive sync.`
+          : `Added work ${workId}.`,
+        pendingSync ? 'info' : 'success'
+      );
     } finally {
       setIsSubmitting(false);
     }
   };
 
+  const handleUpdateWorkStatus = async (nextStatus) => {
+    if (!selectedWork || selectedWork.status === nextStatus) return;
+    const updated = {
+      ...selectedWork,
+      status: nextStatus,
+      updatedAt: Date.now(),
+    };
+    setSelectedWork(updated);
+    await saveWork(updated);
+
+    if (sessionMode === 'drive' && accessToken) {
+      if (!navigator.onLine || !updated.driveId) {
+        const queuedWork = { ...updated, pendingSync: true };
+        setSelectedWork(queuedWork);
+        await saveWork(queuedWork);
+        await removePendingUploadsByEntity(updated.id, ['work_meta']);
+        await enqueuePendingUpload({
+          id: createId('q'),
+          type: 'work_meta',
+          entityId: updated.id,
+          createdAt: Date.now(),
+        });
+        showToast(`Status set to ${nextStatus} (queued for Drive sync).`, 'info');
+      } else {
+        try {
+          await updateDriveFolderMeta(
+            accessToken,
+            updated.driveId,
+            serializeWorkDriveMeta({
+              status: updated.status,
+              financialYear: updated.financialYear,
+              estimatedCost: updated.estimatedCost,
+            })
+          );
+          showToast(`Status updated to ${nextStatus}.`, 'success');
+        } catch (err) {
+          if (isNetworkFailure(err)) {
+            const queuedWork = { ...updated, pendingSync: true };
+            setSelectedWork(queuedWork);
+            await saveWork(queuedWork);
+            await enqueuePendingUpload({
+              id: createId('q'),
+              type: 'work_meta',
+              entityId: updated.id,
+              createdAt: Date.now(),
+            });
+            showToast(`Status saved locally — queued for Drive sync.`, 'info');
+          } else {
+            showToast(err?.message || 'Failed to update status on Drive.', 'error');
+          }
+        }
+      }
+    } else {
+      showToast(`Status updated to ${nextStatus}.`, 'success');
+    }
+
+    if (selectedMla) await refreshWorks(selectedMla.id);
+    await refreshCounts();
+  };
+
+  const handleUpdateDocumentStageTag = async (doc, nextStageTag) => {
+    const updated = await updateDocumentStageTag(doc.id, nextStageTag);
+    if (!updated) return;
+
+    if (sessionMode === 'drive' && accessToken) {
+      if (!navigator.onLine || !updated.driveId) {
+        await saveDocument({ ...updated, pendingSync: true });
+        await removePendingUploadsByEntity(updated.id, ['doc_meta']);
+        if (updated.driveId) {
+          await enqueuePendingUpload({
+            id: createId('q'),
+            type: 'doc_meta',
+            entityId: updated.id,
+            createdAt: Date.now(),
+          });
+        }
+      } else {
+        try {
+          await updateDriveFileMeta(accessToken, updated.driveId, {
+            appProperties: { mhadaStage: nextStageTag || '' },
+          });
+          await saveDocument({ ...updated, pendingSync: false });
+        } catch (err) {
+          if (isNetworkFailure(err)) {
+            await saveDocument({ ...updated, pendingSync: true });
+            await enqueuePendingUpload({
+              id: createId('q'),
+              type: 'doc_meta',
+              entityId: updated.id,
+              createdAt: Date.now(),
+            });
+          }
+        }
+      }
+    }
+
+    if (selectedWork) await refreshDocuments(selectedWork.id);
+    showToast(
+      nextStageTag ? `Tagged as "${nextStageTag}".` : 'Stage tag removed.',
+      'success'
+    );
+  };
+
   const uploadFiles = useCallback(
-    async (fileList) => {
+    async (fileList, stageTag = '') => {
       if (!selectedWork || !fileList?.length) return;
       const files = Array.from(fileList);
       setIsSyncing(true);
+      setBatchProgress({ label: 'Uploading', current: 0, total: files.length });
 
       let uploaded = 0;
+      let queuedOffline = 0;
       try {
-        let workDriveId = selectedWork.driveId;
+        let activeWork = selectedWork;
+        let canUseDrive = sessionMode === 'drive' && accessToken && navigator.onLine;
 
-        if (sessionMode === 'drive' && accessToken && !workDriveId && selectedMla) {
-          let mlaDriveId = selectedMla.driveId;
-          if (!mlaDriveId) {
-            const rootId =
-              rootDriveId ||
-              (await getMeta('rootDriveId')) ||
-              (await ensureRootVaultFolder(accessToken)).id;
-            const mlaFolder = await ensureSubFolder(accessToken, selectedMla.name, rootId);
-            mlaDriveId = mlaFolder.id;
-            const updatedMla = { ...selectedMla, driveId: mlaDriveId };
-            await saveMla(updatedMla);
-            setSelectedMla(updatedMla);
+        if (canUseDrive && !activeWork.driveId) {
+          try {
+            activeWork = await ensureWorkDriveFolder(accessToken, activeWork, selectedMla);
+          } catch (err) {
+            if (isNetworkFailure(err)) {
+              canUseDrive = false;
+            }
           }
-          const workFolder = await ensureSubFolder(
-            accessToken,
-            selectedWork.folderName || formatWorkFolderName(selectedWork.workId, selectedWork.workName),
-            mlaDriveId
-          );
-          workDriveId = workFolder.id;
-          const updatedWork = { ...selectedWork, driveId: workDriveId };
-          await saveWork(updatedWork);
-          setSelectedWork(updatedWork);
         }
 
-        for (const file of files) {
+        for (let i = 0; i < files.length; i++) {
+          const file = files[i];
+          setBatchProgress({
+            label: `Uploading ${file.name}`,
+            current: i + 1,
+            total: files.length,
+          });
+
+          const docId = createId('doc');
           let driveMeta = null;
-          if (sessionMode === 'drive' && accessToken && workDriveId) {
-            try {
-              driveMeta = await uploadFileToDrive(accessToken, file, workDriveId);
-            } catch (err) {
-              showToast(`Saved "${file.name}" locally (Drive upload failed).`, 'error');
+          let pendingSync = false;
+
+          if (sessionMode === 'drive' && accessToken) {
+            if (!canUseDrive || !activeWork.driveId) {
+              pendingSync = true;
+            } else {
+              try {
+                driveMeta = await uploadFileToDrive(
+                  accessToken,
+                  file,
+                  activeWork.driveId,
+                  stageTag ? { appProperties: { mhadaStage: stageTag } } : {}
+                );
+              } catch (err) {
+                pendingSync = true;
+                if (isNetworkFailure(err)) canUseDrive = false;
+              }
             }
           }
 
           const doc = {
-            id: createId('doc'),
-            workDbId: selectedWork.id,
-            mlaId: selectedWork.mlaId,
+            id: docId,
+            workDbId: activeWork.id,
+            mlaId: activeWork.mlaId,
             name: file.name,
             mimeType: file.type || driveMeta?.mimeType || 'application/octet-stream',
             size: file.size,
             category: classifyDocument(file.name, file.type || driveMeta?.mimeType),
+            stageTag: stageTag || '',
             driveId: driveMeta?.id || null,
             webViewLink: driveMeta?.webViewLink || null,
+            pendingSync,
             updatedAt: Date.now(),
           };
           await saveDocument(doc, file);
-          uploaded += 1;
+
+          if (pendingSync) {
+            await enqueuePendingUpload({
+              id: createId('q'),
+              type: 'doc',
+              entityId: docId,
+              createdAt: Date.now(),
+            });
+            queuedOffline += 1;
+          } else {
+            uploaded += 1;
+          }
         }
 
-        await refreshDocuments(selectedWork.id);
-        if (uploaded > 0) {
+        await refreshDocuments(activeWork.id);
+        if (queuedOffline > 0 && uploaded === 0) {
+          showToast(
+            `Saved ${queuedOffline} ${queuedOffline === 1 ? 'file' : 'files'} locally — queued for Drive sync.`,
+            'info'
+          );
+        } else if (queuedOffline > 0) {
+          showToast(
+            `Uploaded ${uploaded}, queued ${queuedOffline} for offline sync.`,
+            'info'
+          );
+        } else if (uploaded > 0) {
           showToast(
             `Uploaded ${uploaded} ${uploaded === 1 ? 'document' : 'documents'}.`,
             'success'
@@ -572,11 +1102,94 @@ export default function App() {
         }
       } finally {
         setIsSyncing(false);
-        if (fileInputRef.current) fileInputRef.current.value = '';
+        setBatchProgress(null);
       }
     },
-    [selectedWork, selectedMla, sessionMode, accessToken, rootDriveId, refreshDocuments, showToast]
+    [selectedWork, selectedMla, sessionMode, accessToken, ensureWorkDriveFolder, refreshDocuments, showToast]
   );
+
+  // Mobile Camera Scan handler
+  const handleCameraCapture = async (e) => {
+    const rawFile = e.target.files?.[0];
+    e.target.value = '';
+    if (!rawFile) return;
+    const timestampedName = generateCameraPhotoName(new Date());
+    const renamedFile = new File([rawFile], timestampedName, {
+      type: rawFile.type || 'image/jpeg',
+    });
+    await uploadFiles([renamedFile], 'Site Photos');
+  };
+
+  // --- Export Bundle: Download ZIP ---
+  const handleDownloadZip = async () => {
+    if (!selectedWork || documents.length === 0 || isZipping) return;
+    setIsZipping(true);
+    setBatchProgress({ label: 'Preparing ZIP', current: 0, total: documents.length });
+    try {
+      const zip = new JSZip();
+      let addedCount = 0;
+
+      for (let i = 0; i < documents.length; i++) {
+        const doc = documents[i];
+        setBatchProgress({
+          label: `Packing ${doc.name}`,
+          current: i + 1,
+          total: documents.length,
+        });
+        let blob = await getDocumentBlob(doc.id);
+        if (!blob && doc.driveId && accessToken && navigator.onLine) {
+          try {
+            blob = await downloadDriveFileBlob(accessToken, doc.driveId, doc.mimeType);
+            await cacheDocumentBlob(doc.id, blob, doc.mimeType);
+          } catch {
+            // Skip unavailable file cleanly
+          }
+        }
+        if (blob) {
+          zip.file(doc.name, blob);
+          addedCount += 1;
+        }
+      }
+
+      if (addedCount === 0) {
+        showToast('No locally cached or downloadable files found for this work.', 'error');
+        return;
+      }
+
+      const zipBlob = await zip.generateAsync({ type: 'blob' });
+      const url = URL.createObjectURL(zipBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      const baseName = `${sanitizeFilename(selectedWork.workId)}_${sanitizeFilename(selectedWork.workName)}.zip`;
+      a.download = baseName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+      showToast(`Exported ${addedCount} ${addedCount === 1 ? 'file' : 'files'} as ZIP.`, 'success');
+    } catch (err) {
+      showToast(err?.message || 'Could not create ZIP bundle.', 'error');
+    } finally {
+      setIsZipping(false);
+      setBatchProgress(null);
+    }
+  };
+
+  // --- Copy Drive Folder Link ---
+  const handleCopyDriveLink = async () => {
+    if (!selectedWork?.driveId) {
+      showToast('Sign in and sync this work to Google Drive to get a share link.', 'info');
+      return;
+    }
+    const url = getDriveFolderUrl(selectedWork.driveId);
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast('Copied Drive folder link.', 'success');
+    } catch {
+      showToast(url, 'info');
+    }
+  };
 
   const handlePrimaryAction = () => {
     if (viewLevel === 'mla') {
@@ -584,7 +1197,7 @@ export default function App() {
     } else if (viewLevel === 'work') {
       setShowAddWork(true);
     } else {
-      fileInputRef.current?.click();
+      setShowUploadModal(true);
     }
   };
 
@@ -593,7 +1206,7 @@ export default function App() {
     setIsSubmitting(true);
     try {
       const { type, item } = deleteTarget;
-      if (sessionMode === 'drive' && accessToken && item.driveId) {
+      if (sessionMode === 'drive' && accessToken && item.driveId && navigator.onLine) {
         await trashDriveFile(accessToken, item.driveId).catch(() => {});
       }
       if (type === 'mla') {
@@ -619,7 +1232,7 @@ export default function App() {
     setCachedMap((prev) => ({ ...prev, [docId]: true }));
   }, []);
 
-  // --- Filtered Lists & Category Counts ---
+  // --- Filtered Lists & Counts ---
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
   const filteredMlas = useMemo(() => {
@@ -628,13 +1241,19 @@ export default function App() {
   }, [mlas, normalizedQuery]);
 
   const filteredWorks = useMemo(() => {
-    if (!normalizedQuery) return works;
-    return works.filter(
-      (w) =>
-        (w.workId || '').toLowerCase().includes(normalizedQuery) ||
-        (w.workName || '').toLowerCase().includes(normalizedQuery)
-    );
-  }, [works, normalizedQuery]);
+    return works.filter((w) => {
+      const status = w.status || 'Sanctioned';
+      if (statusFilter !== 'All' && status !== statusFilter) return false;
+      if (
+        normalizedQuery &&
+        !(w.workId || '').toLowerCase().includes(normalizedQuery) &&
+        !(w.workName || '').toLowerCase().includes(normalizedQuery)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [works, statusFilter, normalizedQuery]);
 
   const categoryCounts = useMemo(() => {
     const map = {
@@ -650,9 +1269,23 @@ export default function App() {
     return map;
   }, [documents]);
 
+  const stageCounts = useMemo(() => {
+    const map = {};
+    for (const tag of MHADA_STAGE_TAGS) map[tag] = 0;
+    for (const d of documents) {
+      if (d.stageTag && map[d.stageTag] !== undefined) {
+        map[d.stageTag] += 1;
+      }
+    }
+    return map;
+  }, [documents]);
+
   const filteredDocuments = useMemo(() => {
     return documents.filter((d) => {
       if (activeFilter !== DOC_CATEGORIES.ALL && d.category !== activeFilter) {
+        return false;
+      }
+      if (activeStage && d.stageTag !== activeStage) {
         return false;
       }
       if (normalizedQuery && !d.name.toLowerCase().includes(normalizedQuery)) {
@@ -660,7 +1293,7 @@ export default function App() {
       }
       return true;
     });
-  }, [documents, activeFilter, normalizedQuery]);
+  }, [documents, activeFilter, activeStage, normalizedQuery]);
 
   // --- Render Login Screen ---
   if (!sessionMode) {
@@ -697,13 +1330,14 @@ export default function App() {
 
   return (
     <div className="flex h-full w-full overflow-hidden bg-[#F7F7F5] text-[#1C1B18] dark:bg-[#121110] dark:text-[#F4F3EF]">
-      {/* Hidden File Upload Input */}
+      {/* Mobile Camera Scan Input */}
       <input
-        ref={fileInputRef}
+        ref={cameraInputRef}
         type="file"
-        multiple
+        accept="image/*"
+        capture="environment"
         className="hidden"
-        onChange={(e) => uploadFiles(e.target.files)}
+        onChange={handleCameraCapture}
       />
 
       {/* Sidebar */}
@@ -753,13 +1387,16 @@ export default function App() {
           selectedWork={selectedWork}
           searchQuery={searchQuery}
           onSearchChange={setSearchQuery}
+          onOpenCommandPalette={() => setShowCommandPalette(true)}
           onBack={handleBack}
           onGoRoot={handleGoRoot}
           onGoMla={handleGoMla}
           onPrimaryAction={handlePrimaryAction}
           onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
           syncMode={sessionMode}
+          isOnline={isOnline}
           isSyncing={isSyncing}
+          pendingCount={counts.pendingCount || 0}
           onManualSync={handleManualSync}
         />
 
@@ -789,8 +1426,8 @@ export default function App() {
             </div>
           </div>
 
-          {/* Section Heading */}
-          <div className="mb-5 flex flex-wrap items-end justify-between gap-2">
+          {/* Section Heading + Contextual Toolbar */}
+          <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 {viewLevel === 'docs' && selectedWork?.workId && (
@@ -802,24 +1439,166 @@ export default function App() {
                   {sectionTitle}
                 </h1>
               </div>
-              {viewLevel === 'docs' && activeFilter !== DOC_CATEGORIES.ALL && (
-                <p className="mt-0.5 text-[12px] text-[#7A776F] dark:text-[#8E8C85]">
-                  Filtered by{' '}
-                  <button
-                    type="button"
-                    onClick={() => setActiveFilter(DOC_CATEGORIES.ALL)}
-                    className="font-medium text-[#0F766E] hover:underline dark:text-[#2DD4BF]"
+
+              {/* Work Quick Metadata & Status Editor */}
+              {viewLevel === 'docs' && selectedWork && (
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px]">
+                  <select
+                    value={selectedWork.status || 'Sanctioned'}
+                    onChange={(e) => handleUpdateWorkStatus(e.target.value)}
+                    aria-label="Work status"
+                    className={`cursor-pointer rounded-md border px-2 py-0.5 text-[11.5px] font-medium outline-none transition-colors ${getWorkStatusStyles(selectedWork.status || 'Sanctioned')}`}
                   >
-                    {activeFilter.toUpperCase()} (clear)
-                  </button>
+                    {WORK_STATUSES.map((st) => (
+                      <option key={st} value={st} className="bg-white text-[#1C1B18] dark:bg-[#181715] dark:text-[#F4F3EF]">
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+
+                  {selectedWork.financialYear && (
+                    <span className="rounded-md border border-[#E6E5E0] bg-white px-2 py-0.5 text-[11.5px] tabular-nums text-[#5A5852] dark:border-[#2A2927] dark:bg-[#181715] dark:text-[#B3B0A8]">
+                      FY {selectedWork.financialYear}
+                    </span>
+                  )}
+
+                  {selectedWork.estimatedCost && (
+                    <span className="rounded-md border border-[#E6E5E0] bg-white px-2 py-0.5 text-[11.5px] font-medium tabular-nums text-[#5A5852] dark:border-[#2A2927] dark:bg-[#181715] dark:text-[#B3B0A8]">
+                      Est. {selectedWork.estimatedCost}
+                    </span>
+                  )}
+
+                  <span className="text-[12px] tabular-nums text-[#7A776F] dark:text-[#8E8C85]">
+                    · {sectionMeta}
+                  </span>
+                </div>
+              )}
+
+              {viewLevel !== 'docs' && (
+                <p className="mt-0.5 text-[12.5px] tabular-nums text-[#7A776F] dark:text-[#8E8C85]">
+                  {sectionMeta}
                 </p>
               )}
             </div>
 
-            <span className="text-[12.5px] tabular-nums text-[#7A776F] dark:text-[#8E8C85]">
-              {sectionMeta}
-            </span>
+            {/* Right Contextual Controls */}
+            {viewLevel === 'work' && (
+              <div className="flex items-center gap-2">
+                <label htmlFor="work-status-filter" className="sr-only">
+                  Filter by status
+                </label>
+                <select
+                  id="work-status-filter"
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  className="h-8 cursor-pointer rounded-lg border border-[#E6E5E0] bg-white px-2.5 text-[12.5px] font-medium text-[#3C3A35] outline-none transition-colors hover:border-[#CFCDC5] focus:border-[#D9621F] dark:border-[#2A2927] dark:bg-[#181715] dark:text-[#DDDAD2] dark:hover:border-[#3D3B37]"
+                >
+                  <option value="All">All Statuses</option>
+                  {WORK_STATUSES.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {viewLevel === 'docs' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => cameraInputRef.current?.click()}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#E6E5E0] bg-white px-2.5 text-[12px] font-medium text-[#3C3A35] transition-colors hover:bg-[#F2F1EC] dark:border-[#2A2927] dark:bg-[#181715] dark:text-[#DDDAD2] dark:hover:bg-[#232220]"
+                  title="Capture site photo with camera"
+                >
+                  <Camera className="h-3.5 w-3.5 text-[#D9621F]" />
+                  <span>Take Photo</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleDownloadZip}
+                  disabled={isZipping || documents.length === 0}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#E6E5E0] bg-white px-2.5 text-[12px] font-medium text-[#3C3A35] transition-colors hover:bg-[#F2F1EC] disabled:cursor-not-allowed disabled:opacity-50 dark:border-[#2A2927] dark:bg-[#181715] dark:text-[#DDDAD2] dark:hover:bg-[#232220]"
+                  title="Bundle documents into a ZIP archive"
+                >
+                  {isZipping ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <FolderArchive className="h-3.5 w-3.5 text-[#0F766E] dark:text-[#2DD4BF]" />
+                  )}
+                  <span>Download ZIP</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleCopyDriveLink}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#E6E5E0] bg-white px-2.5 text-[12px] font-medium text-[#3C3A35] transition-colors hover:bg-[#F2F1EC] dark:border-[#2A2927] dark:bg-[#181715] dark:text-[#DDDAD2] dark:hover:bg-[#232220]"
+                  title={
+                    selectedWork?.driveId
+                      ? 'Copy Google Drive folder link'
+                      : 'Sync to Google Drive to copy folder link'
+                  }
+                >
+                  <Link2 className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Copy Drive Link</span>
+                </button>
+              </div>
+            )}
           </div>
+
+          {/* Stage Filter Pill Bar (Work Documents View) */}
+          {viewLevel === 'docs' && (
+            <div className="mb-5 flex items-center gap-1.5 overflow-x-auto pb-1">
+              <button
+                type="button"
+                onClick={() => setActiveStage('')}
+                className={`shrink-0 rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                  activeStage === ''
+                    ? 'border-[#1C1B18] bg-[#1C1B18] text-white dark:border-[#F4F3EF] dark:bg-[#F4F3EF] dark:text-[#121110]'
+                    : 'border-[#E6E5E0] bg-white text-[#5A5852] hover:bg-[#F2F1EC] dark:border-[#2A2927] dark:bg-[#181715] dark:text-[#A5A39C] dark:hover:bg-[#232220]'
+                }`}
+              >
+                All Stages
+              </button>
+              {MHADA_STAGE_TAGS.map((tag) => {
+                const count = stageCounts[tag] || 0;
+                const active = activeStage === tag;
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => setActiveStage(active ? '' : tag)}
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                      active
+                        ? 'border-[#0F766E] bg-[#0F766E] text-white dark:border-[#2DD4BF] dark:bg-[#2DD4BF] dark:text-[#121110]'
+                        : 'border-[#E6E5E0] bg-white text-[#5A5852] hover:bg-[#F2F1EC] dark:border-[#2A2927] dark:bg-[#181715] dark:text-[#A5A39C] dark:hover:bg-[#232220]'
+                    }`}
+                  >
+                    <span>{tag}</span>
+                    {count > 0 && (
+                      <span
+                        className={`text-[10.5px] tabular-nums ${
+                          active ? 'opacity-85' : 'text-[#8A877F] dark:text-[#706E68]'
+                        }`}
+                      >
+                        {count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+              {activeFilter !== DOC_CATEGORIES.ALL && (
+                <button
+                  type="button"
+                  onClick={() => setActiveFilter(DOC_CATEGORIES.ALL)}
+                  className="ml-1 shrink-0 rounded-full border border-[#D9621F]/30 bg-[#D9621F]/10 px-2.5 py-1 text-[11px] font-medium text-[#D9621F] hover:bg-[#D9621F]/15"
+                >
+                  Type: {activeFilter.toUpperCase()} ×
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Active Card Grid */}
           {viewLevel === 'mla' && (
@@ -845,7 +1624,7 @@ export default function App() {
             <WorkGrid
               works={filteredWorks}
               docsByWork={counts.docsByWork}
-              onOpenWork={handleOpenWork}
+              onOpenWork={(w) => handleOpenWork(w)}
               onDeleteWork={(item) =>
                 setDeleteTarget({
                   type: 'work',
@@ -856,6 +1635,7 @@ export default function App() {
               }
               onAddWork={() => setShowAddWork(true)}
               hasSearch={Boolean(normalizedQuery)}
+              hasFilter={statusFilter !== 'All'}
             />
           )}
 
@@ -864,6 +1644,7 @@ export default function App() {
               documents={filteredDocuments}
               cachedMap={cachedMap}
               onOpenDoc={setViewerDoc}
+              onUpdateStageTag={handleUpdateDocumentStageTag}
               onDeleteDoc={(item) =>
                 setDeleteTarget({
                   type: 'doc',
@@ -875,23 +1656,29 @@ export default function App() {
                       : 'This permanently deletes the file from your local IndexedDB vault.',
                 })
               }
-              onUploadClick={() => fileInputRef.current?.click()}
+              onUploadClick={() => setShowUploadModal(true)}
               hasSearch={Boolean(normalizedQuery)}
               activeFilter={activeFilter}
+              activeStage={activeStage}
             />
           )}
         </main>
 
         {/* Drag-and-drop overlay inside Work Folder */}
         {isDragging && viewLevel === 'docs' && (
-          <div className="pointer-events-none absolute inset-3 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-[#D9621F] bg-[#F7F7F5]/90 dark:bg-[#121110]/90">
+          <div className="pointer-events-none absolute inset-3 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-[#D9621F] bg-[#F7F7F5]/95 dark:bg-[#121110]/95">
             <div className="flex flex-col items-center text-center">
               <Upload className="mb-2 h-7 w-7 text-[#D9621F]" />
-              <p className="text-[14px] font-semibold text-[#1C1B18] dark:text-[#F4F3EF]">
-                Drop files to upload
+              <p className="text-[14.5px] font-semibold text-[#1C1B18] dark:text-[#F4F3EF]">
+                Drop files to upload to {selectedWork?.workId}
               </p>
               <p className="mt-0.5 text-[12px] text-[#7A776F] dark:text-[#8E8C85]">
-                Stored in IndexedDB{sessionMode === 'drive' ? ' & mirrored to Drive' : ''}
+                Supports multiple files · Stored in IndexedDB
+                {sessionMode === 'drive'
+                  ? isOnline
+                    ? ' & mirrored to Drive'
+                    : ' (queued for Drive sync)'
+                  : ''}
               </p>
             </div>
           </div>
@@ -899,6 +1686,15 @@ export default function App() {
       </div>
 
       {/* Modals */}
+      {showCommandPalette && (
+        <CommandPalette
+          onClose={() => setShowCommandPalette(false)}
+          onJumpMla={handleOpenMla}
+          onJumpWork={handleOpenWork}
+          onJumpDoc={handleJumpDoc}
+        />
+      )}
+
       {showAddMla && (
         <AddMlaModal
           onClose={() => setShowAddMla(false)}
@@ -913,6 +1709,14 @@ export default function App() {
           onClose={() => setShowAddWork(false)}
           onSubmit={handleCreateWork}
           isSubmitting={isSubmitting}
+        />
+      )}
+
+      {showUploadModal && selectedWork && (
+        <UploadFilesModal
+          workLabel={formatWorkFolderName(selectedWork.workId, selectedWork.workName)}
+          onClose={() => setShowUploadModal(false)}
+          onUpload={uploadFiles}
         />
       )}
 
@@ -933,6 +1737,28 @@ export default function App() {
           onClose={() => setViewerDoc(null)}
           onBlobCached={handleBlobCached}
         />
+      )}
+
+      {/* Batch Progress Indicator */}
+      {batchProgress && (
+        <div className="fixed bottom-16 right-5 z-50 w-64 rounded-xl border border-[#E6E5E0] bg-white p-3 shadow-sm dark:border-[#2A2927] dark:bg-[#181715]">
+          <div className="flex items-center justify-between gap-2 text-[12px]">
+            <span className="truncate font-medium text-[#1C1B18] dark:text-[#F4F3EF]">
+              {batchProgress.label}
+            </span>
+            <span className="shrink-0 tabular-nums text-[#7A776F] dark:text-[#8E8C85]">
+              {batchProgress.current}/{batchProgress.total}
+            </span>
+          </div>
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#ECEBE6] dark:bg-[#2A2927]">
+            <div
+              className="h-full rounded-full bg-[#D9621F] transition-all duration-150"
+              style={{
+                width: `${Math.round((batchProgress.current / Math.max(batchProgress.total, 1)) * 100)}%`,
+              }}
+            />
+          </div>
+        </div>
       )}
 
       {/* Subtle Toast */}

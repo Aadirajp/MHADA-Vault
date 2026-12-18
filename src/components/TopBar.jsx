@@ -8,6 +8,7 @@ import {
   Menu,
   X,
   RefreshCw,
+  WifiOff,
 } from 'lucide-react';
 import { formatWorkFolderName } from '../utils.js';
 
@@ -17,24 +18,30 @@ export default function TopBar({
   selectedWork,
   searchQuery,
   onSearchChange,
+  onOpenCommandPalette,
   onBack,
   onGoRoot,
   onGoMla,
   onPrimaryAction,
   onOpenMobileSidebar,
   syncMode,
+  isOnline,
   isSyncing,
+  pendingCount,
   onManualSync,
 }) {
   const placeholder =
     viewLevel === 'mla'
       ? 'Search MLA...'
       : viewLevel === 'work'
-        ? 'Search by Work Name or Work ID/Number...'
+        ? 'Search Work Name or ID...'
         : 'Search documents...';
 
+  const isMac =
+    typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform || '');
+
   return (
-    <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-[#E6E5E0] bg-white px-3 sm:px-5 lg:grid lg:grid-cols-[minmax(0,1.55fr)_minmax(240px,300px)_minmax(0,0.85fr)] dark:border-[#2A2927] dark:bg-[#181715]">
+    <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-[#E6E5E0] bg-white px-3 sm:px-5 lg:grid lg:grid-cols-[minmax(0,1.4fr)_minmax(250px,320px)_minmax(0,1fr)] dark:border-[#2A2927] dark:bg-[#181715]">
       {/* Left: Mobile Menu + Back + Breadcrumbs */}
       <div className="flex min-w-0 items-center gap-2">
         <button
@@ -80,11 +87,11 @@ export default function TopBar({
               <button
                 type="button"
                 onClick={onGoMla}
-                  className={`min-w-0 truncate rounded px-1.5 py-0.5 transition-colors ${
-                    viewLevel === 'work'
-                      ? 'font-semibold text-[#1C1B18] dark:text-[#F4F3EF]'
-                      : 'shrink-0 text-[#7A776F] hover:bg-[#F2F1EC] hover:text-[#1C1B18] dark:text-[#8E8C85] dark:hover:bg-[#252422] dark:hover:text-[#F4F3EF]'
-                  }`}
+                className={`min-w-0 truncate rounded px-1.5 py-0.5 transition-colors ${
+                  viewLevel === 'work'
+                    ? 'font-semibold text-[#1C1B18] dark:text-[#F4F3EF]'
+                    : 'shrink-0 text-[#7A776F] hover:bg-[#F2F1EC] hover:text-[#1C1B18] dark:text-[#8E8C85] dark:hover:bg-[#252422] dark:hover:text-[#F4F3EF]'
+                }`}
               >
                 {selectedMla.name}
               </button>
@@ -102,8 +109,8 @@ export default function TopBar({
         </nav>
       </div>
 
-      {/* Center: Pill Search Bar */}
-      <div className="hidden w-full max-w-[340px] justify-self-center md:block">
+      {/* Center: Pill Search Bar with Cmd/Ctrl+K trigger */}
+      <div className="hidden w-full max-w-[320px] justify-self-center md:block">
         <div className="relative flex items-center">
           <Search className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-[#8A877F] dark:text-[#787670]" />
           <input
@@ -111,9 +118,9 @@ export default function TopBar({
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder={placeholder}
-            className="h-9 w-full rounded-full border border-[#E6E5E0] bg-[#F7F7F5] pl-9 pr-8 text-[12.5px] text-[#1C1B18] placeholder-[#8A877F] outline-none transition-colors focus:border-[#D9621F]/60 focus:bg-white dark:border-[#2A2927] dark:bg-[#121110] dark:text-[#F4F3EF] dark:placeholder-[#706E68] dark:focus:border-[#D9621F]/70 dark:focus:bg-[#181715]"
+            className="h-9 w-full rounded-full border border-[#E6E5E0] bg-[#F7F7F5] pl-9 pr-14 text-[12.5px] text-[#1C1B18] placeholder-[#8A877F] outline-none transition-colors focus:border-[#D9621F]/60 focus:bg-white dark:border-[#2A2927] dark:bg-[#121110] dark:text-[#F4F3EF] dark:placeholder-[#706E68] dark:focus:border-[#D9621F]/70 dark:focus:bg-[#181715]"
           />
-          {searchQuery && (
+          {searchQuery ? (
             <button
               type="button"
               onClick={() => onSearchChange('')}
@@ -122,12 +129,40 @@ export default function TopBar({
             >
               <X className="h-3 w-3" />
             </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onOpenCommandPalette}
+              title="Open global instant search"
+              className="absolute right-2 rounded-md border border-[#E0DFDA] bg-white px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#7A776F] transition-colors hover:border-[#C7C5BC] hover:text-[#1C1B18] dark:border-[#2E2D2A] dark:bg-[#181715] dark:text-[#8E8C85] dark:hover:border-[#44423D] dark:hover:text-[#F4F3EF]"
+            >
+              {isMac ? '⌘K' : 'Ctrl K'}
+            </button>
           )}
         </div>
       </div>
 
-      {/* Right: Sync Status + Secondary Action */}
+      {/* Right: Sync Status + Sync Now + Secondary Action */}
       <div className="flex shrink-0 items-center justify-end gap-2">
+        <button
+          type="button"
+          onClick={onOpenCommandPalette}
+          className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#E6E5E0] bg-[#F7F7F5] text-[#5A5852] md:hidden dark:border-[#2A2927] dark:bg-[#121110] dark:text-[#A5A39C]"
+          aria-label="Global search"
+        >
+          <Search className="h-3.5 w-3.5" />
+        </button>
+
+        {!isOnline && (
+          <div
+            className="hidden items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-800 sm:flex dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-300"
+            title="You are offline. Changes are queued in IndexedDB."
+          >
+            <WifiOff className="h-3 w-3" />
+            <span>Offline</span>
+          </div>
+        )}
+
         <div
           className="hidden items-center gap-1.5 rounded-full border border-[#E6E5E0] bg-[#F7F7F5] px-2.5 py-1 text-[11.5px] font-medium text-[#5A5852] sm:flex dark:border-[#2A2927] dark:bg-[#121110] dark:text-[#A5A39C]"
           title={
@@ -138,25 +173,41 @@ export default function TopBar({
         >
           <span
             className={`h-1.5 w-1.5 rounded-full ${
-              syncMode === 'drive'
-                ? 'bg-[#0F766E] dark:bg-[#2DD4BF]'
-                : 'bg-[#D9621F]'
+              pendingCount > 0
+                ? 'bg-amber-500'
+                : syncMode === 'drive'
+                  ? 'bg-[#0F766E] dark:bg-[#2DD4BF]'
+                  : 'bg-[#D9621F]'
             }`}
           />
           <span>{syncMode === 'drive' ? 'Local + Drive' : 'Local Mode'}</span>
-          {syncMode === 'drive' && (
-            <button
-              type="button"
-              onClick={onManualSync}
-              disabled={isSyncing}
-              className="ml-0.5 text-[#7A776F] transition-colors hover:text-[#1C1B18] disabled:opacity-50 dark:text-[#8E8C85] dark:hover:text-[#F4F3EF]"
-              title="Sync with Google Drive"
-              aria-label="Sync with Google Drive"
-            >
-              <RefreshCw className={`h-3 w-3 ${isSyncing ? 'animate-spin' : ''}`} />
-            </button>
-          )}
         </div>
+
+        {syncMode === 'drive' && (
+          <button
+            type="button"
+            onClick={onManualSync}
+            disabled={isSyncing}
+            title={
+              pendingCount > 0
+                ? `Sync ${pendingCount} queued item(s) to Google Drive`
+                : 'Sync now with Google Drive'
+            }
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium transition-colors disabled:opacity-60 ${
+              pendingCount > 0
+                ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300'
+                : 'border-[#E6E5E0] bg-white text-[#4B4944] hover:bg-[#F7F7F5] dark:border-[#2A2927] dark:bg-[#121110] dark:text-[#C5C3BC] dark:hover:bg-[#201F1D]'
+            }`}
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+            <span className="hidden xl:inline">Sync Now</span>
+            {pendingCount > 0 && (
+              <span className="rounded-full bg-amber-600 px-1.5 py-0 text-[10px] font-semibold tabular-nums text-white dark:bg-amber-500 dark:text-[#121110]">
+                {pendingCount}
+              </span>
+            )}
+          </button>
+        )}
 
         <button
           type="button"

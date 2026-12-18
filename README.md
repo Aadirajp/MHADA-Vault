@@ -29,9 +29,9 @@
 | :---: | :---: |
 | ![Light Mode Work Folder Grid](docs/screenshots/light-folders.png) | ![Dark Mode Work Documents View](docs/screenshots/dark-documents.png) |
 
-| Sign-In Screen | Light Mode — MLA Root Grid |
+| Sign-In Screen | Global Search (`Cmd/Ctrl + K`) |
 | :---: | :---: |
-| ![Login Screen](docs/screenshots/login.png) | ![Light Mode MLA Folders](docs/screenshots/light-mlas.png) |
+| ![Login Screen](docs/screenshots/login.png) | ![Global Command Palette](docs/screenshots/command-palette.png) |
 
 ---
 
@@ -39,11 +39,13 @@
 
 - **Desktop-grade minimal File Manager** — fixed sidebar, dead-center pill search bar, responsive card grid, crisp 1px borders, and zero clutter.
 - **Dual Theme (Light & Dark)** — airy off-white canvas (`#F7F7F5`) by default and Obsidian Noir (`#121110`) dark mode, persisted in `localStorage`.
-- **Offline-first Dual Storage** — stores folder metadata and file `Blob`s locally in IndexedDB (`idb`) for instant offline opening.
-- **Optional Google Drive Mirroring** — signs in via Google Identity Services (`VITE_GOOGLE_CLIENT_ID`), mirrors folder creation and uploads to a dedicated `MHADA Vault` Drive folder via REST API v3, and caches opened Drive files locally.
-- **Smart Document Classification** — filters work documents into `All Documents`, `PDFs`, `Excel Sheets`, `Images`, and `Other Files` with live counts.
-- **In-App Document Viewer** — previews PDFs and images directly from local Blob URLs (with Drive preview fallback for remote files), plus clean metadata and download actions for spreadsheets/documents.
-- **Drag-and-Drop Uploads** — drop files straight onto any open Work folder.
+- **MHADA Stage Tags** — classify documents by workflow stage (`Work Order`, `Technical Sanction`, `B-1 Agreement`, `BOQ / Estimate`, `R.A. Bills`, `Site Photos`) during upload or inline on each card, synced to Drive `appProperties`, with a stage filter pill bar inside Work views.
+- **Work Status & Quick Metadata** — track optional **Status** (`Sanctioned`, `In Progress`, `Billed`, `Completed`), **Financial Year** (`2026-27`), and **Estimated Cost** (`₹12.5 Lakhs`) on every Work card, update status inline, and filter works by status.
+- **Global Instant Search (`Cmd/Ctrl + K`)** — Command Palette searching instantaneously across all MLAs, Work IDs/Names, and Document filenames in IndexedDB.
+- **Multi-File Drag-and-Drop & Mobile Camera Scan** — batch upload multiple files with live progress tracking, plus a **Take Photo** button (`capture="environment"`) that saves timestamped photos (`Site_Photo_YYYY-MM-DD_HHMM.jpg`) auto-tagged as `Site Photos`.
+- **One-Click ZIP Export & Drive Link Sharing** — bundle all files in a work folder into `[WorkID]_[WorkName].zip` via `jszip` (fetching uncached Drive files if online) and copy the Google Drive folder URL to the clipboard.
+- **Offline Upload Queue** — queues folders, files, and metadata edits in IndexedDB (`pendingUploads`, schema v2) with a subtle `Pending Sync` badge when offline or on network failure, automatically flushing on reconnect or via **Sync Now**.
+- **In-App Document Viewer** — previews PDFs and images directly from local Blob URLs (with Drive preview fallback for remote files), plus download actions for spreadsheets and documents.
 - **Installable PWA** — configured with `vite-plugin-pwa` (`registerType: 'autoUpdate'`, standalone display, icons) and a sidebar `Install App` button wired to `beforeinstallprompt`.
 
 ---

@@ -10,13 +10,17 @@ import {
   Cloud,
   Plus,
   Upload,
+  Tag,
+  Clock,
 } from 'lucide-react';
 import {
   DOC_CATEGORIES,
+  MHADA_STAGE_TAGS,
   formatBytes,
   getFileExtension,
   getCategoryLabel,
   formatDateShort,
+  getWorkStatusStyles,
 } from '../utils.js';
 
 export function FileTypeBadge({ category, size = 'md' }) {
@@ -56,6 +60,18 @@ export function FileTypeBadge({ category, size = 'md' }) {
     >
       <File className={iconClass} />
     </div>
+  );
+}
+
+function PendingSyncBadge() {
+  return (
+    <span
+      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-200/80 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-300"
+      title="Queued offline — will sync to Google Drive automatically when online"
+    >
+      <Clock className="h-2.5 w-2.5" />
+      Pending Sync
+    </span>
   );
 }
 
@@ -147,13 +163,18 @@ export function MlaGrid({ mlas, worksByMla, onOpenMla, onDeleteMla, onAddMla, ha
               <h3 className="truncate text-[14px] font-semibold text-[#1C1B18] dark:text-[#F4F3EF]">
                 {mla.name}
               </h3>
-              <div className="mt-1 flex items-center justify-between text-[12px] text-[#7A776F] dark:text-[#8E8C85]">
+              <div className="mt-1.5 flex items-center justify-between gap-2 text-[12px] text-[#7A776F] dark:text-[#8E8C85]">
                 <span className="tabular-nums">
                   {count} {count === 1 ? 'work' : 'works'}
                 </span>
-                {mla.driveId && (
-                  <Cloud className="h-3.5 w-3.5 text-[#0F766E] dark:text-[#2DD4BF]" title="Synced to Drive" />
-                )}
+                {mla.pendingSync ? (
+                  <PendingSyncBadge />
+                ) : mla.driveId ? (
+                  <Cloud
+                    className="h-3.5 w-3.5 text-[#0F766E] dark:text-[#2DD4BF]"
+                    title="Synced to Drive"
+                  />
+                ) : null}
               </div>
             </div>
           </div>
@@ -163,18 +184,26 @@ export function MlaGrid({ mlas, worksByMla, onOpenMla, onDeleteMla, onAddMla, ha
   );
 }
 
-export function WorkGrid({ works, docsByWork, onOpenWork, onDeleteWork, onAddWork, hasSearch }) {
+export function WorkGrid({
+  works,
+  docsByWork,
+  onOpenWork,
+  onDeleteWork,
+  onAddWork,
+  hasSearch,
+  hasFilter,
+}) {
   if (works.length === 0) {
     return (
       <EmptyState
         icon={Folder}
-        title={hasSearch ? 'No matching works' : 'No work folders yet'}
+        title={hasSearch || hasFilter ? 'No matching works' : 'No work folders yet'}
         description={
-          hasSearch
-            ? 'No works matched your search by ID or name.'
+          hasSearch || hasFilter
+            ? 'No works matched your current search or status filter.'
             : 'Add a work with its Work ID / Number and Name of Work to file documents.'
         }
-        actionLabel={hasSearch ? null : 'Add Work'}
+        actionLabel={hasSearch || hasFilter ? null : 'Add Work'}
         onAction={onAddWork}
       />
     );
@@ -184,6 +213,7 @@ export function WorkGrid({ works, docsByWork, onOpenWork, onDeleteWork, onAddWor
     <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4">
       {works.map((work) => {
         const count = docsByWork[work.id] || 0;
+        const status = work.status || 'Sanctioned';
         return (
           <div
             key={work.id}
@@ -203,34 +233,61 @@ export function WorkGrid({ works, docsByWork, onOpenWork, onDeleteWork, onAddWor
                 <Folder className="h-5 w-5 fill-[#0F766E]/15 dark:fill-[#2DD4BF]/15" />
               </div>
 
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDeleteWork(work);
-                }}
-                className="flex h-7 w-7 items-center justify-center rounded-lg text-[#9A978F] opacity-0 transition-opacity hover:bg-red-50 hover:text-red-600 focus:opacity-100 group-hover:opacity-100 dark:hover:bg-red-500/10 dark:hover:text-red-400"
-                title={`Delete ${work.workId}`}
-                aria-label={`Delete ${work.workId}`}
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
+              <div className="flex items-center gap-1">
+                <span
+                  className={`rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium ${getWorkStatusStyles(status)}`}
+                >
+                  {status}
+                </span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDeleteWork(work);
+                  }}
+                  className="flex h-7 w-7 items-center justify-center rounded-lg text-[#9A978F] opacity-0 transition-opacity hover:bg-red-50 hover:text-red-600 focus:opacity-100 group-hover:opacity-100 dark:hover:bg-red-500/10 dark:hover:text-red-400"
+                  title={`Delete ${work.workId}`}
+                  aria-label={`Delete ${work.workId}`}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
 
             <div className="mt-4 min-w-0">
-              <span className="inline-block max-w-full truncate rounded-md border border-[#E6E5E0] bg-[#F7F7F5] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[#4B4944] dark:border-[#2E2D2A] dark:bg-[#121110] dark:text-[#C5C3BC]">
-                {work.workId}
-              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="inline-block max-w-full truncate rounded-md border border-[#E6E5E0] bg-[#F7F7F5] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[#4B4944] dark:border-[#2E2D2A] dark:bg-[#121110] dark:text-[#C5C3BC]">
+                  {work.workId}
+                </span>
+                {work.financialYear && (
+                  <span className="text-[11px] tabular-nums text-[#8A877F] dark:text-[#787670]">
+                    FY {work.financialYear}
+                  </span>
+                )}
+              </div>
+
               <h3 className="mt-2 line-clamp-2 text-[13.5px] font-semibold leading-snug text-[#1C1B18] dark:text-[#F4F3EF]">
                 {work.workName}
               </h3>
-              <div className="mt-2 flex items-center justify-between text-[12px] text-[#7A776F] dark:text-[#8E8C85]">
+
+              {work.estimatedCost && (
+                <p className="mt-1 text-[12px] font-medium tabular-nums text-[#5A5852] dark:text-[#B3B0A8]">
+                  Est. {work.estimatedCost}
+                </p>
+              )}
+
+              <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[#F0EFEA] pt-2 text-[11.5px] text-[#7A776F] dark:border-[#242320] dark:text-[#8E8C85]">
                 <span className="tabular-nums">
                   {count} {count === 1 ? 'document' : 'documents'}
                 </span>
-                {work.driveId && (
-                  <Cloud className="h-3.5 w-3.5 text-[#0F766E] dark:text-[#2DD4BF]" title="Synced to Drive" />
-                )}
+                {work.pendingSync ? (
+                  <PendingSyncBadge />
+                ) : work.driveId ? (
+                  <Cloud
+                    className="h-3.5 w-3.5 text-[#0F766E] dark:text-[#2DD4BF]"
+                    title="Synced to Drive"
+                  />
+                ) : null}
               </div>
             </div>
           </div>
@@ -245,20 +302,23 @@ export function DocumentGrid({
   cachedMap,
   onOpenDoc,
   onDeleteDoc,
+  onUpdateStageTag,
   onUploadClick,
   hasSearch,
   activeFilter,
+  activeStage,
 }) {
   if (documents.length === 0) {
-    const filtered = hasSearch || activeFilter !== DOC_CATEGORIES.ALL;
+    const filtered =
+      hasSearch || activeFilter !== DOC_CATEGORIES.ALL || Boolean(activeStage);
     return (
       <EmptyState
         icon={FileText}
         title={filtered ? 'No matching documents' : 'This work folder is empty'}
         description={
           filtered
-            ? 'No documents match your active filter or search term.'
-            : 'Upload PDFs, Excel sheets, site images, or supporting records. You can also drag and drop files directly here.'
+            ? 'No documents match your active filter, stage tag, or search term.'
+            : 'Upload PDFs, Excel sheets, site images, or supporting records. You can also drag and drop multiple files directly here.'
         }
         actionLabel={filtered ? null : 'Upload File'}
         onAction={onUploadClick}
@@ -288,18 +348,21 @@ export function DocumentGrid({
             <div className="flex items-start justify-between gap-2">
               <FileTypeBadge category={doc.category} />
 
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDeleteDoc(doc);
-                }}
-                className="flex h-7 w-7 items-center justify-center rounded-lg text-[#9A978F] opacity-0 transition-opacity hover:bg-red-50 hover:text-red-600 focus:opacity-100 group-hover:opacity-100 dark:hover:bg-red-500/10 dark:hover:text-red-400"
-                title={`Delete ${doc.name}`}
-                aria-label={`Delete ${doc.name}`}
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
+              <div className="flex items-center gap-1">
+                {doc.pendingSync && <PendingSyncBadge />}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDeleteDoc(doc);
+                  }}
+                  className="flex h-7 w-7 items-center justify-center rounded-lg text-[#9A978F] opacity-0 transition-opacity hover:bg-red-50 hover:text-red-600 focus:opacity-100 group-hover:opacity-100 dark:hover:bg-red-500/10 dark:hover:text-red-400"
+                  title={`Delete ${doc.name}`}
+                  aria-label={`Delete ${doc.name}`}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
 
             <div className="mt-4 min-w-0">
@@ -331,6 +394,31 @@ export function DocumentGrid({
                     <Cloud className="h-3 w-3 text-[#0F766E] dark:text-[#2DD4BF]" />
                   )}
                 </span>
+              </div>
+
+              {/* Stage Tag Selector */}
+              <div
+                className="mt-2.5 flex items-center gap-1.5"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <Tag className="h-3 w-3 shrink-0 text-[#9A978F] dark:text-[#66645E]" />
+                <select
+                  value={doc.stageTag || ''}
+                  onChange={(e) => onUpdateStageTag(doc, e.target.value)}
+                  aria-label={`Stage tag for ${doc.name}`}
+                  className={`max-w-full cursor-pointer truncate rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium outline-none transition-colors ${
+                    doc.stageTag
+                      ? 'border-[#0F766E]/25 bg-[#0F766E]/10 text-[#0F766E] dark:border-[#2DD4BF]/25 dark:bg-[#0F766E]/20 dark:text-[#2DD4BF]'
+                      : 'border-[#E6E5E0] bg-[#F7F7F5] text-[#7A776F] hover:border-[#CFCDC5] dark:border-[#2A2927] dark:bg-[#121110] dark:text-[#8E8C85] dark:hover:border-[#3D3B37]'
+                  }`}
+                >
+                  <option value="">Add stage tag…</option>
+                  {MHADA_STAGE_TAGS.map((tag) => (
+                    <option key={tag} value={tag}>
+                      {tag}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="mt-2 flex items-center justify-between border-t border-[#F0EFEA] pt-2 text-[11px] text-[#95928A] dark:border-[#242320] dark:text-[#6E6C66]">

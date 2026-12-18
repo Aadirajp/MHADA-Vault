@@ -40,7 +40,9 @@ export function requestGoogleAccessToken({ prompt = 'select_account' } = {}) {
 
     const google = window.google;
     if (!google?.accounts?.oauth2?.initTokenClient) {
-      reject(new Error('Google Identity Services script failed to load. Check your connection and try again.'));
+      reject(
+        new Error('Google Identity Services script failed to load. Check your connection and try again.')
+      );
       return;
     }
 
@@ -93,25 +95,45 @@ export async function findFolderByName(accessToken, name, parentId = null) {
   }
   const q = encodeURIComponent(parts.join(' and '));
   const res = await fetch(
-    `${DRIVE_API}/files?q=${q}&fields=files(id,name,parents,modifiedTime)&pageSize=10&spaces=drive`,
+    `${DRIVE_API}/files?q=${q}&fields=files(id,name,parents,modifiedTime,description,appProperties)&pageSize=10&spaces=drive`,
     { headers: getAuthHeaders(accessToken) }
   );
   const data = await handleJsonResponse(res, 'Failed to search Drive folder');
   return data.files?.[0] || null;
 }
 
-export async function createDriveFolder(accessToken, name, parentId = null) {
+export async function createDriveFolder(accessToken, name, parentId = null, extraMeta = {}) {
   const metadata = {
     name,
     mimeType: FOLDER_MIME,
     ...(parentId ? { parents: [parentId] } : {}),
+    ...(extraMeta.description ? { description: extraMeta.description } : {}),
+    ...(extraMeta.appProperties ? { appProperties: extraMeta.appProperties } : {}),
   };
-  const res = await fetch(`${DRIVE_API}/files?fields=id,name,parents,modifiedTime`, {
-    method: 'POST',
-    headers: getAuthHeaders(accessToken, { 'Content-Type': 'application/json' }),
-    body: JSON.stringify(metadata),
-  });
+  const res = await fetch(
+    `${DRIVE_API}/files?fields=id,name,parents,modifiedTime,description,appProperties`,
+    {
+      method: 'POST',
+      headers: getAuthHeaders(accessToken, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify(metadata),
+    }
+  );
   return handleJsonResponse(res, 'Failed to create Drive folder');
+}
+
+export async function updateDriveFolderMeta(accessToken, folderId, { description, appProperties } = {}) {
+  const body = {};
+  if (description !== undefined) body.description = description;
+  if (appProperties !== undefined) body.appProperties = appProperties;
+  const res = await fetch(
+    `${DRIVE_API}/files/${encodeURIComponent(folderId)}?fields=id,name,description,appProperties,modifiedTime`,
+    {
+      method: 'PATCH',
+      headers: getAuthHeaders(accessToken, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify(body),
+    }
+  );
+  return handleJsonResponse(res, 'Failed to update Drive folder metadata');
 }
 
 export async function ensureRootVaultFolder(accessToken) {
@@ -122,13 +144,22 @@ export async function ensureRootVaultFolder(accessToken) {
   return createDriveFolder(accessToken, ROOT_FOLDER_NAME, 'root');
 }
 
-export async function ensureSubFolder(accessToken, name, parentId) {
+export async function ensureSubFolder(accessToken, name, parentId, extraMeta = {}) {
   const existing = await findFolderByName(accessToken, name, parentId);
-  if (existing) return existing;
-  return createDriveFolder(accessToken, name, parentId);
+  if (existing) {
+    if (extraMeta.description || extraMeta.appProperties) {
+      await updateDriveFolderMeta(accessToken, existing.id, extraMeta).catch(() => {});
+    }
+    return existing;
+  }
+  return createDriveFolder(accessToken, name, parentId, extraMeta);
 }
 
-export async function listDriveChildren(accessToken, parentId, { foldersOnly = false, filesOnly = false } = {}) {
+export async function listDriveChildren(
+  accessToken,
+  parentId,
+  { foldersOnly = false, filesOnly = false } = {}
+) {
   const parts = [`'${escapeQueryValue(parentId)}' in parents`, 'trashed = false'];
   if (foldersOnly) parts.push(`mimeType = '${FOLDER_MIME}'`);
   if (filesOnly) parts.push(`mimeType != '${FOLDER_MIME}'`);
@@ -140,7 +171,7 @@ export async function listDriveChildren(accessToken, parentId, { foldersOnly = f
   do {
     const tokenParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
     const res = await fetch(
-      `${DRIVE_API}/files?q=${q}&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime,webViewLink,parents)&pageSize=100&spaces=drive${tokenParam}`,
+      `${DRIVE_API}/files?q=${q}&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime,webViewLink,parents,description,appProperties)&pageSize=100&spaces=drive${tokenParam}`,
       { headers: getAuthHeaders(accessToken) }
     );
     const data = await handleJsonResponse(res, 'Failed to list Drive contents');
@@ -151,21 +182,19 @@ export async function listDriveChildren(accessToken, parentId, { foldersOnly = f
   return files;
 }
 
-export async function uploadFileToDrive(accessToken, file, parentFolderId) {
+export async function uploadFileToDrive(accessToken, file, parentFolderId, extraMeta = {}) {
   const metadata = {
     name: file.name,
     parents: [parentFolderId],
+    ...(extraMeta.appProperties ? { appProperties: extraMeta.appProperties } : {}),
   };
 
   const form = new FormData();
-  form.append(
-    'metadata',
-    new Blob([JSON.stringify(metadata)], { type: 'application/json' })
-  );
+  form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
   form.append('file', file);
 
   const res = await fetch(
-    `${UPLOAD_API}/files?uploadType=multipart&fields=id,name,mimeType,size,modifiedTime,webViewLink,parents`,
+    `${UPLOAD_API}/files?uploadType=multipart&fields=id,name,mimeType,size,modifiedTime,webViewLink,parents,appProperties`,
     {
       method: 'POST',
       headers: getAuthHeaders(accessToken),
@@ -173,6 +202,20 @@ export async function uploadFileToDrive(accessToken, file, parentFolderId) {
     }
   );
   return handleJsonResponse(res, 'Failed to upload file to Google Drive');
+}
+
+export async function updateDriveFileMeta(accessToken, fileId, { appProperties } = {}) {
+  const body = {};
+  if (appProperties !== undefined) body.appProperties = appProperties;
+  const res = await fetch(
+    `${DRIVE_API}/files/${encodeURIComponent(fileId)}?fields=id,name,appProperties,modifiedTime`,
+    {
+      method: 'PATCH',
+      headers: getAuthHeaders(accessToken, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify(body),
+    }
+  );
+  return handleJsonResponse(res, 'Failed to update Drive file metadata');
 }
 
 export async function downloadDriveFileBlob(accessToken, driveFileId, mimeType = '') {
@@ -213,4 +256,8 @@ export function getDrivePreviewUrl(driveFileId) {
 
 export function getDriveWebViewUrl(driveFileId) {
   return `https://drive.google.com/file/d/${encodeURIComponent(driveFileId)}/view`;
+}
+
+export function getDriveFolderUrl(driveFolderId) {
+  return `https://drive.google.com/drive/folders/${encodeURIComponent(driveFolderId)}`;
 }
