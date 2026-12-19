@@ -15,6 +15,7 @@ import LoginScreen from './components/LoginScreen.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import TopBar from './components/TopBar.jsx';
 import CommandPalette from './components/CommandPalette.jsx';
+import ImportStructureModal from './components/ImportStructureModal.jsx';
 import { MlaGrid, WorkGrid, DocumentGrid } from './components/FolderGrid.jsx';
 import {
   AddMlaModal,
@@ -78,6 +79,7 @@ import {
   generateCameraPhotoName,
   sanitizeFilename,
   getWorkStatusStyles,
+  formatWorkDetailsTxt,
 } from './utils.js';
 
 const THEME_KEY = 'mhada-vault-theme';
@@ -145,6 +147,7 @@ export default function App() {
   const [showAddMla, setShowAddMla] = useState(false);
   const [showAddWork, setShowAddWork] = useState(false);
   const [showUploadModal, setShowUploadModal] = useState(false);
+  const [showImportModal, setShowImportModal] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [viewerDoc, setViewerDoc] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -1176,6 +1179,243 @@ export default function App() {
     }
   };
 
+  // --- Bulk Structure Import from Gemini JSON ---
+  const handleImportStructure = useCallback(
+    async (parsed, onProgress) => {
+      const existingMlas = await listMlas();
+      const mlaLookup = new Map(existingMlas.map((m) => [m.name.trim().toLowerCase(), m]));
+      const totalSteps = parsed.totalMlas + parsed.totalWorks;
+      let step = 0;
+      let createdMlas = 0;
+      let createdWorks = 0;
+      let savedFiles = 0;
+      let queuedCount = 0;
+      let canUseDrive = sessionMode === 'drive' && accessToken && navigator.onLine;
+
+      for (const mlaEntry of parsed.mlas) {
+        step += 1;
+        onProgress?.({ label: `Preparing ${mlaEntry.name}`, current: step, total: totalSteps });
+
+        const mlaKey = mlaEntry.name.trim().toLowerCase();
+        let mlaRecord = mlaLookup.get(mlaKey);
+
+        if (!mlaRecord) {
+          const mlaId = createId('mla');
+          let driveId = null;
+          let pendingSync = false;
+
+          if (sessionMode === 'drive' && accessToken) {
+            if (!canUseDrive) {
+              pendingSync = true;
+            } else {
+              try {
+                const rootId = await resolveRootDriveId(accessToken);
+                const folder = await ensureSubFolder(accessToken, mlaEntry.name, rootId);
+                driveId = folder.id;
+              } catch (err) {
+                pendingSync = true;
+                if (isNetworkFailure(err)) canUseDrive = false;
+              }
+            }
+          }
+
+          mlaRecord = {
+            id: mlaId,
+            name: mlaEntry.name,
+            driveId,
+            pendingSync,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          };
+          await saveMla(mlaRecord);
+          mlaLookup.set(mlaKey, mlaRecord);
+          createdMlas += 1;
+          if (pendingSync) {
+            await enqueuePendingUpload({
+              id: createId('q'),
+              type: 'mla',
+              entityId: mlaId,
+              createdAt: Date.now(),
+            });
+            queuedCount += 1;
+          }
+        }
+
+        const existingWorks = await listWorksByMla(mlaRecord.id);
+        const workLookup = new Map(
+          existingWorks.map((w) => [(w.workId || '').trim().toLowerCase(), w])
+        );
+
+        for (const workEntry of mlaEntry.works) {
+          step += 1;
+          onProgress?.({
+            label: `Creating ${workEntry.workId}`,
+            current: step,
+            total: totalSteps,
+          });
+
+          const workKey = workEntry.workId.trim().toLowerCase();
+          let workRecord = workLookup.get(workKey);
+          const folderName = formatWorkFolderName(workEntry.workId, workEntry.workName);
+          const driveMeta = serializeWorkDriveMeta({
+            status: workEntry.status,
+            financialYear: workEntry.financialYear,
+            estimatedCost: workEntry.estimatedCost,
+          });
+
+          if (!workRecord) {
+            const dbId = createId('work');
+            let driveId = null;
+            let pendingSync = false;
+
+            if (sessionMode === 'drive' && accessToken) {
+              if (!canUseDrive || !mlaRecord.driveId) {
+                pendingSync = true;
+              } else {
+                try {
+                  const wf = await ensureSubFolder(
+                    accessToken,
+                    folderName,
+                    mlaRecord.driveId,
+                    driveMeta
+                  );
+                  driveId = wf.id;
+                } catch (err) {
+                  pendingSync = true;
+                  if (isNetworkFailure(err)) canUseDrive = false;
+                }
+              }
+            }
+
+            workRecord = {
+              id: dbId,
+              mlaId: mlaRecord.id,
+              workId: workEntry.workId,
+              workName: workEntry.workName,
+              folderName,
+              status: workEntry.status,
+              financialYear: workEntry.financialYear,
+              estimatedCost: workEntry.estimatedCost,
+              driveId,
+              pendingSync,
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+            };
+            await saveWork(workRecord);
+            workLookup.set(workKey, workRecord);
+            createdWorks += 1;
+            if (pendingSync) {
+              await enqueuePendingUpload({
+                id: createId('q'),
+                type: 'work',
+                entityId: dbId,
+                createdAt: Date.now(),
+              });
+              queuedCount += 1;
+            }
+          } else {
+            const merged = {
+              ...workRecord,
+              status: workEntry.status || workRecord.status || 'Sanctioned',
+              financialYear: workEntry.financialYear || workRecord.financialYear || '',
+              estimatedCost: workEntry.estimatedCost || workRecord.estimatedCost || '',
+              updatedAt: Date.now(),
+            };
+            await saveWork(merged);
+            workRecord = merged;
+          }
+
+          // Generate nicely formatted Work_Details_[WorkID].txt file
+          const detailsFilename = `Work_Details_${sanitizeFilename(workEntry.workId) || 'Record'}.txt`;
+          const detailsText = formatWorkDetailsTxt(workEntry, mlaRecord.name, workEntry.details);
+          const detailsFile = new File([detailsText], detailsFilename, {
+            type: 'text/plain;charset=utf-8',
+          });
+
+          const existingDocs = await listDocumentsByWork(workRecord.id);
+          const existingDetailsDoc = existingDocs.find((d) => d.name === detailsFilename);
+
+          let driveMetaFile = null;
+          let docPendingSync = false;
+          if (sessionMode === 'drive' && accessToken) {
+            if (!canUseDrive || !workRecord.driveId) {
+              docPendingSync = true;
+            } else if (!existingDetailsDoc?.driveId) {
+              try {
+                driveMetaFile = await uploadFileToDrive(
+                  accessToken,
+                  detailsFile,
+                  workRecord.driveId
+                );
+              } catch (err) {
+                docPendingSync = true;
+                if (isNetworkFailure(err)) canUseDrive = false;
+              }
+            }
+          }
+
+          const docId = existingDetailsDoc?.id || createId('doc');
+          const docRecord = {
+            id: docId,
+            workDbId: workRecord.id,
+            mlaId: mlaRecord.id,
+            name: detailsFilename,
+            mimeType: 'text/plain;charset=utf-8',
+            size: detailsFile.size,
+            category: DOC_CATEGORIES.OTHER,
+            stageTag: existingDetailsDoc?.stageTag || '',
+            driveId: existingDetailsDoc?.driveId || driveMetaFile?.id || null,
+            webViewLink: existingDetailsDoc?.webViewLink || driveMetaFile?.webViewLink || null,
+            pendingSync: docPendingSync,
+            updatedAt: Date.now(),
+          };
+          await saveDocument(docRecord, detailsFile);
+          savedFiles += 1;
+          if (docPendingSync) {
+            await removePendingUploadsByEntity(docId, ['doc']);
+            await enqueuePendingUpload({
+              id: createId('q'),
+              type: 'doc',
+              entityId: docId,
+              createdAt: Date.now(),
+            });
+            queuedCount += 1;
+          }
+        }
+      }
+
+      await refreshMlas();
+      if (selectedMla) await refreshWorks(selectedMla.id);
+      if (selectedWork) await refreshDocuments(selectedWork.id);
+
+      const summary = [
+        createdMlas > 0 ? `${createdMlas} ${createdMlas === 1 ? 'MLA' : 'MLAs'}` : null,
+        createdWorks > 0 ? `${createdWorks} ${createdWorks === 1 ? 'work' : 'works'}` : null,
+        savedFiles > 0 ? `${savedFiles} details ${savedFiles === 1 ? 'file' : 'files'}` : null,
+      ]
+        .filter(Boolean)
+        .join(', ');
+
+      showToast(
+        queuedCount > 0
+          ? `Imported ${summary} (queued for Drive sync).`
+          : `Imported ${summary}.`,
+        queuedCount > 0 ? 'info' : 'success'
+      );
+    },
+    [
+      sessionMode,
+      accessToken,
+      resolveRootDriveId,
+      refreshMlas,
+      refreshWorks,
+      refreshDocuments,
+      selectedMla,
+      selectedWork,
+      showToast,
+    ]
+  );
+
   // --- Copy Drive Folder Link ---
   const handleCopyDriveLink = async () => {
     if (!selectedWork?.driveId) {
@@ -1348,6 +1588,7 @@ export default function App() {
         categoryCounts={categoryCounts}
         onGoRoot={handleGoRoot}
         onPrimaryAction={handlePrimaryAction}
+        onOpenImport={() => setShowImportModal(true)}
         theme={theme}
         onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
         canInstall={Boolean(deferredPrompt)}
@@ -1717,6 +1958,14 @@ export default function App() {
           workLabel={formatWorkFolderName(selectedWork.workId, selectedWork.workName)}
           onClose={() => setShowUploadModal(false)}
           onUpload={uploadFiles}
+        />
+      )}
+
+      {showImportModal && (
+        <ImportStructureModal
+          defaultMlaName={selectedMla?.name || ''}
+          onClose={() => setShowImportModal(false)}
+          onImport={handleImportStructure}
         />
       )}
 

@@ -13,6 +13,7 @@ import {
   Download,
   LogOut,
   X,
+  FileJson2,
 } from 'lucide-react';
 import { DOC_CATEGORIES } from '../utils.js';
 
@@ -31,6 +32,7 @@ export default function Sidebar({
   categoryCounts,
   onGoRoot,
   onPrimaryAction,
+  onOpenImport,
   theme,
   onToggleTheme,
   canInstall,
@@ -118,6 +120,18 @@ export default function Sidebar({
           >
             <FolderOpen className="h-4 w-4 shrink-0 text-[#D9621F]" />
             <span className="truncate">All MLAs</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onOpenImport();
+              onCloseMobile();
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] font-medium text-[#5A5852] transition-colors hover:bg-[#F7F7F5] hover:text-[#1C1B18] dark:text-[#A5A39C] dark:hover:bg-[#201F1D] dark:hover:text-[#F4F3EF]"
+          >
+            <FileJson2 className="h-4 w-4 shrink-0 text-[#0F766E] dark:text-[#2DD4BF]" />
+            <span className="truncate">Import Structure</span>
           </button>
         </div>
 

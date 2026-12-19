@@ -45,7 +45,8 @@
 - **Multi-File Drag-and-Drop & Mobile Camera Scan** — batch upload multiple files with live progress tracking, plus a **Take Photo** button (`capture="environment"`) that saves timestamped photos (`Site_Photo_YYYY-MM-DD_HHMM.jpg`) auto-tagged as `Site Photos`.
 - **One-Click ZIP Export & Drive Link Sharing** — bundle all files in a work folder into `[WorkID]_[WorkName].zip` via `jszip` (fetching uncached Drive files if online) and copy the Google Drive folder URL to the clipboard.
 - **Offline Upload Queue** — queues folders, files, and metadata edits in IndexedDB (`pendingUploads`, schema v2) with a subtle `Pending Sync` badge when offline or on network failure, automatically flushing on reconnect or via **Sync Now**.
-- **In-App Document Viewer** — previews PDFs and images directly from local Blob URLs (with Drive preview fallback for remote files), plus download actions for spreadsheets and documents.
+- **Gemini Structure Import & Copy Prompt** — includes a one-click **Copy Prompt** box for Gemini to turn any Excel or PDF work sheet into an importable `.json` file; uploading (or pasting) it creates all MLA/Work folders (merging duplicates cleanly) and adds a formatted, in-app viewable `Work_Details_[WorkID].txt` file inside each work folder.
+- **In-App Document Viewer** — previews PDFs, images, and text files (`Work_Details_*.txt`) directly from local Blob URLs (with Drive preview fallback for remote files), plus download actions for spreadsheets and documents.
 - **Installable PWA** — configured with `vite-plugin-pwa` (`registerType: 'autoUpdate'`, standalone display, icons) and a sidebar `Install App` button wired to `beforeinstallprompt`.
 
 ---

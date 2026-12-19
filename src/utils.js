@@ -226,3 +226,258 @@ export function getDocumentPreviewType(doc) {
   }
   return 'unsupported';
 }
+
+// --- Gemini Structure Import Helpers ---
+export const GEMINI_IMPORT_PROMPT = `You are converting the attached Excel/PDF sheet of MHADA works into a single JSON file for import into the "MHADA Vault" app.
+
+Read every row/entry carefully and return ONLY valid JSON (or a downloadable file named "mhada-vault-import.json") using this exact structure — no extra commentary before or after:
+
+{
+  "mlas": [
+    {
+      "name": "Exact MLA Name",
+      "works": [
+        {
+          "workId": "Work ID or Work Number",
+          "workName": "Full Name of Work",
+          "status": "Sanctioned | In Progress | Billed | Completed",
+          "financialYear": "e.g. 2026-27",
+          "estimatedCost": "e.g. ₹12.5 Lakhs",
+          "details": {
+            "Any Other Column Name": "Exact extracted value"
+          }
+        }
+      ]
+    }
+  ]
+}
+
+Rules:
+1. Group works under their respective MLA name in "mlas". If no MLA name is listed in the sheet, use "General Works".
+2. Map status to one of: "Sanctioned", "In Progress", "Billed", or "Completed" (default to "Sanctioned" if unclear).
+3. Put ALL remaining columns/notes (contractor, sanction number, ward, location, dates, tender amount, remarks, etc.) inside "details" as clean key-value pairs. Do not drop any detail.
+4. Keep "workId", "workName", "financialYear", and "estimatedCost" as clean strings (use "" if missing).
+5. Ensure the output is strictly valid JSON with double quotes and no trailing commas.`;
+
+const KNOWN_WORK_KEYS = new Set([
+  'workId',
+  'work_id',
+  'id',
+  'number',
+  'workNo',
+  'work_no',
+  'workName',
+  'work_name',
+  'name',
+  'title',
+  'status',
+  'financialYear',
+  'financial_year',
+  'fy',
+  'estimatedCost',
+  'estimated_cost',
+  'cost',
+  'mla',
+  'mlaName',
+  'mla_name',
+  'details',
+  'notes',
+  'remarks',
+]);
+
+function normalizeStatus(rawStatus) {
+  if (!rawStatus || typeof rawStatus !== 'string') return { status: 'Sanctioned', original: '' };
+  const lower = rawStatus.trim().toLowerCase();
+  const match = WORK_STATUSES.find((s) => s.toLowerCase() === lower);
+  if (match) return { status: match, original: '' };
+  if (lower.includes('complete') || lower.includes('done') || lower.includes('finish')) {
+    return { status: 'Completed', original: '' };
+  }
+  if (lower.includes('bill') || lower.includes('paid')) {
+    return { status: 'Billed', original: '' };
+  }
+  if (lower.includes('progress') || lower.includes('ongoing') || lower.includes('started')) {
+    return { status: 'In Progress', original: '' };
+  }
+  return { status: 'Sanctioned', original: rawStatus.trim() };
+}
+
+function normalizeWorkEntry(raw, fallbackIndex = 1) {
+  if (!raw || typeof raw !== 'object') return null;
+
+  const workId = String(
+    raw.workId ?? raw.work_id ?? raw.workNo ?? raw.work_no ?? raw.number ?? raw.id ?? ''
+  ).trim();
+  const workName = String(
+    raw.workName ?? raw.work_name ?? raw.name ?? raw.title ?? ''
+  ).trim();
+
+  if (!workId && !workName) return null;
+
+  const { status, original: originalStatus } = normalizeStatus(raw.status);
+  const financialYear = String(raw.financialYear ?? raw.financial_year ?? raw.fy ?? '').trim();
+  const estimatedCost = String(raw.estimatedCost ?? raw.estimated_cost ?? raw.cost ?? '').trim();
+
+  const details = {};
+  if (originalStatus) {
+    details['Original Status'] = originalStatus;
+  }
+
+  if (raw.details && typeof raw.details === 'object' && !Array.isArray(raw.details)) {
+    for (const [k, v] of Object.entries(raw.details)) {
+      if (v !== null && v !== undefined && String(v).trim() !== '') {
+        details[k.trim()] = typeof v === 'object' ? JSON.stringify(v) : String(v).trim();
+      }
+    }
+  } else if (typeof raw.details === 'string' && raw.details.trim()) {
+    details.Notes = raw.details.trim();
+  }
+
+  if (typeof raw.notes === 'string' && raw.notes.trim() && !details.Notes) {
+    details.Notes = raw.notes.trim();
+  }
+  if (typeof raw.remarks === 'string' && raw.remarks.trim() && !details.Remarks) {
+    details.Remarks = raw.remarks.trim();
+  }
+
+  for (const [k, v] of Object.entries(raw)) {
+    if (!KNOWN_WORK_KEYS.has(k) && v !== null && v !== undefined && String(v).trim() !== '') {
+      details[k.trim()] = typeof v === 'object' ? JSON.stringify(v) : String(v).trim();
+    }
+  }
+
+  return {
+    workId: workId || `WORK-${String(fallbackIndex).padStart(3, '0')}`,
+    workName: workName || workId || `Imported Work ${fallbackIndex}`,
+    status,
+    financialYear,
+    estimatedCost,
+    details,
+  };
+}
+
+export function parseImportPayload(rawText = '', defaultMlaName = '') {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '')
+    .trim();
+
+  if (!cleaned) {
+    throw new Error('Upload a JSON file or paste Gemini’s JSON output.');
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch (err) {
+    throw new Error(`Invalid JSON format: ${err.message}`);
+  }
+
+  const mlaMap = new Map();
+  const ensureGroup = (name) => {
+    const cleanName = String(name || defaultMlaName || 'General Works').trim() || 'General Works';
+    const key = cleanName.toLowerCase();
+    if (!mlaMap.has(key)) {
+      mlaMap.set(key, { name: cleanName, works: [] });
+    }
+    return mlaMap.get(key);
+  };
+
+  let counter = 1;
+
+  if (Array.isArray(parsed?.mlas)) {
+    for (const m of parsed.mlas) {
+      if (!m || typeof m !== 'object') continue;
+      const group = ensureGroup(m.name || m.mlaName || m.mla || defaultMlaName);
+      if (Array.isArray(m.works)) {
+        for (const w of m.works) {
+          const norm = normalizeWorkEntry(w, counter++);
+          if (norm) group.works.push(norm);
+        }
+      }
+    }
+  } else if (Array.isArray(parsed?.works)) {
+    for (const w of parsed.works) {
+      const mlaName = w?.mlaName || w?.mla_name || w?.mla || defaultMlaName || 'General Works';
+      const norm = normalizeWorkEntry(w, counter++);
+      if (norm) ensureGroup(mlaName).works.push(norm);
+    }
+  } else if (Array.isArray(parsed)) {
+    for (const entry of parsed) {
+      if (entry && Array.isArray(entry.works)) {
+        const group = ensureGroup(entry.name || entry.mlaName || entry.mla || defaultMlaName);
+        for (const w of entry.works) {
+          const norm = normalizeWorkEntry(w, counter++);
+          if (norm) group.works.push(norm);
+        }
+      } else {
+        const mlaName = entry?.mlaName || entry?.mla_name || entry?.mla || defaultMlaName || 'General Works';
+        const norm = normalizeWorkEntry(entry, counter++);
+        if (norm) ensureGroup(mlaName).works.push(norm);
+      }
+    }
+  } else if (parsed && typeof parsed === 'object' && (parsed.workId || parsed.workName || parsed.name)) {
+    const norm = normalizeWorkEntry(parsed, 1);
+    if (norm) {
+      ensureGroup(parsed.mlaName || parsed.mla || defaultMlaName || 'General Works').works.push(norm);
+    }
+  }
+
+  const mlas = Array.from(mlaMap.values()).filter((m) => m.name);
+  const totalWorks = mlas.reduce((sum, m) => sum + m.works.length, 0);
+
+  if (mlas.length === 0) {
+    throw new Error('No folders or works found in the JSON file.');
+  }
+
+  return {
+    mlas,
+    totalMlas: mlas.length,
+    totalWorks,
+  };
+}
+
+export function formatWorkDetailsTxt(work, mlaName = '', details = {}) {
+  const divider = '='.repeat(60);
+  const subDivider = '-'.repeat(60);
+  const pad = (label) => label.padEnd(16, ' ');
+
+  const lines = [
+    divider,
+    'MHADA VAULT — WORK DETAILS',
+    divider,
+    '',
+    `${pad('MLA Name')}: ${mlaName || '—'}`,
+    `${pad('Work ID')}: ${work.workId || '—'}`,
+    `${pad('Name of Work')}: ${work.workName || '—'}`,
+    `${pad('Status')}: ${work.status || 'Sanctioned'}`,
+    `${pad('Financial Year')}: ${work.financialYear || '—'}`,
+    `${pad('Estimated Cost')}: ${work.estimatedCost || '—'}`,
+  ];
+
+  const detailEntries = Object.entries(details || {}).filter(
+    ([, v]) => v !== null && v !== undefined && String(v).trim() !== ''
+  );
+
+  if (detailEntries.length > 0) {
+    const maxKeyLen = Math.min(
+      Math.max(16, ...detailEntries.map(([k]) => k.length)),
+      28
+    );
+    lines.push('', subDivider, 'ADDITIONAL DETAILS', subDivider);
+    for (const [key, value] of detailEntries) {
+      lines.push(`${key.padEnd(maxKeyLen, ' ')}: ${String(value).trim()}`);
+    }
+  }
+
+  lines.push(
+    '',
+    subDivider,
+    `Imported on     : ${formatDateShort(Date.now())}`,
+    divider,
+    ''
+  );
+
+  return lines.join('\n');
+}
