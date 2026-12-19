@@ -14,8 +14,6 @@ import {
   LogOut,
   X,
   FileJson2,
-  Lock,
-  ShieldCheck,
 } from 'lucide-react';
 import { DOC_CATEGORIES } from '../utils.js';
 
@@ -35,8 +33,6 @@ export default function Sidebar({
   onGoRoot,
   onPrimaryAction,
   onOpenImport,
-  lockEnabled,
-  onOpenVaultLock,
   theme,
   onToggleTheme,
   canInstall,
@@ -47,7 +43,6 @@ export default function Sidebar({
   onCloseMobile,
   user,
   syncMode,
-  sessionDaysLeft,
 }) {
   const primaryLabel =
     viewLevel === 'mla' ? 'Add MLA' : viewLevel === 'work' ? 'Add Work' : 'Upload File';
@@ -200,43 +195,12 @@ export default function Sidebar({
       {/* Bottom Controls */}
       <div className="shrink-0 border-t border-[#E6E5E0] p-2.5 dark:border-[#2A2927]">
         {user?.email && syncMode === 'drive' && (
-          <div className="mb-1.5 flex items-center justify-between gap-2 px-2.5 py-1 text-[11px] text-[#7D7A72] dark:text-[#8E8C85]">
-            <span className="truncate">{user.email}</span>
-            {sessionDaysLeft > 0 && (
-              <span
-                className="shrink-0 tabular-nums text-[#0F766E] dark:text-[#2DD4BF]"
-                title="Auto-logout after 15 days from Google Sign-In"
-              >
-                {sessionDaysLeft}d left
-              </span>
-            )}
+          <div className="mb-1.5 truncate px-2.5 py-1 text-[11px] text-[#7D7A72] dark:text-[#8E8C85]">
+            {user.email}
           </div>
         )}
 
         <div className="space-y-0.5">
-          <button
-            type="button"
-            onClick={() => {
-              onOpenVaultLock();
-              onCloseMobile();
-            }}
-            className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] font-medium text-[#5A5852] transition-colors hover:bg-[#F7F7F5] hover:text-[#1C1B18] dark:text-[#A5A39C] dark:hover:bg-[#201F1D] dark:hover:text-[#F4F3EF]"
-          >
-            <span className="flex items-center gap-2.5">
-              {lockEnabled ? (
-                <ShieldCheck className="h-3.5 w-3.5 text-[#0F766E] dark:text-[#2DD4BF]" />
-              ) : (
-                <Lock className="h-3.5 w-3.5" />
-              )}
-              <span>Vault Lock</span>
-            </span>
-            {lockEnabled && (
-              <span className="rounded border border-[#0F766E]/25 bg-[#0F766E]/10 px-1.5 py-0.5 text-[10px] font-medium text-[#0F766E] dark:border-[#2DD4BF]/25 dark:bg-[#0F766E]/20 dark:text-[#2DD4BF]">
-                On
-              </span>
-            )}
-          </button>
-
           <button
             type="button"
             onClick={onToggleTheme}

@@ -46,7 +46,6 @@
 - **One-Click ZIP Export & Drive Link Sharing** — bundle all files in a work folder into `[WorkID]_[WorkName].zip` via `jszip` (fetching uncached Drive files if online) and copy the Google Drive folder URL to the clipboard.
 - **Offline Upload Queue** — queues folders, files, and metadata edits in IndexedDB (`pendingUploads`, schema v2) with a subtle `Pending Sync` badge when offline or on network failure, automatically flushing on reconnect or via **Sync Now**.
 - **Gemini Structure Import & Copy Prompt** — includes a one-click **Copy Prompt** box for Gemini to turn any Excel or PDF work sheet into an importable `.json` file; uploading (or pasting) it creates all MLA/Work folders (merging duplicates cleanly) and adds a formatted, in-app viewable `Work_Details_[WorkID].txt` file inside each work folder.
-- **Biometric Vault Lock (Touch ID / Fingerprint + Password)** — lock the local archive using WebAuthn platform authenticators (MacBook Touch ID, iPhone Face ID/Touch ID, Android Fingerprint) with a salted PBKDF2-SHA256 password fallback, opening your cached local vault directly without repeating Google login.
 - **In-App Document Viewer** — previews PDFs, images, and text files (`Work_Details_*.txt`) directly from local Blob URLs (with Drive preview fallback for remote files), plus download actions for spreadsheets and documents.
 - **Installable PWA** — configured with `vite-plugin-pwa` (`registerType: 'autoUpdate'`, standalone display, icons) and a sidebar `Install App` button wired to `beforeinstallprompt`.
 

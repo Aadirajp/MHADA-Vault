@@ -12,17 +12,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import LoginScreen from './components/LoginScreen.jsx';
-import LockScreen from './components/LockScreen.jsx';
-import VaultLockModal from './components/VaultLockModal.jsx';
 import Sidebar from './components/Sidebar.jsx';
-import {
-  getLockConfig,
-  saveVaultSession,
-  updateVaultSessionDriveRoot,
-  getVaultSessionState,
-  getSessionDaysRemaining,
-  clearVaultSession,
-} from './vaultLock.js';
 import TopBar from './components/TopBar.jsx';
 import CommandPalette from './components/CommandPalette.jsx';
 import ImportStructureModal from './components/ImportStructureModal.jsx';
@@ -113,33 +103,18 @@ export default function App() {
     }
   });
 
-  // Vault Lock & Unified 15-Day Session state
-  const [initialSessionState] = useState(() => getVaultSessionState());
-  const [vaultSession, setVaultSession] = useState(() => initialSessionState.session);
-  const [sessionExpired, setSessionExpired] = useState(() => initialSessionState.expired);
-  const [lockConfig, setLockConfig] = useState(() => getLockConfig());
-  const [isLocked, setIsLocked] = useState(() =>
-    Boolean(getLockConfig()?.enabled && initialSessionState.session)
-  );
-
-  // Unified Auth state: null (Google login required) | 'drive' (15-day Google-linked vault, works online & offline)
+  // Auth state: null (login) | 'local' | 'drive'
   const [sessionMode, setSessionMode] = useState(() => {
-    if (initialSessionState.session) return 'drive';
-    return null;
+    try {
+      const saved = localStorage.getItem(SESSION_MODE_KEY);
+      return saved === 'local' ? 'local' : null;
+    } catch {
+      return null;
+    }
   });
   const [accessToken, setAccessToken] = useState(null);
-  const [user, setUser] = useState(() =>
-    initialSessionState.session
-      ? {
-          email: initialSessionState.session.email,
-          name: initialSessionState.session.name,
-          picture: initialSessionState.session.picture,
-        }
-      : null
-  );
-  const [rootDriveId, setRootDriveId] = useState(
-    () => initialSessionState.session?.rootDriveId || null
-  );
+  const [user, setUser] = useState(null);
+  const [rootDriveId, setRootDriveId] = useState(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authError, setAuthError] = useState('');
 
@@ -173,7 +148,6 @@ export default function App() {
   const [showAddWork, setShowAddWork] = useState(false);
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
-  const [showVaultLockModal, setShowVaultLockModal] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [viewerDoc, setViewerDoc] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -213,42 +187,9 @@ export default function App() {
     }
   }, [theme]);
 
-  // Auto-logout check after 15 days (on tab focus / resume / periodic check)
-  useEffect(() => {
-    if (!vaultSession) return;
-    const checkExpiry = () => {
-      if (Date.now() >= Number(vaultSession.expiresAt)) {
-        if (accessToken) revokeGoogleToken(accessToken);
-        clearVaultSession();
-        setVaultSession(null);
-        setAccessToken(null);
-        setUser(null);
-        setRootDriveId(null);
-        setSessionMode(null);
-        setIsLocked(false);
-        setSessionExpired(true);
-        try {
-          localStorage.removeItem(SESSION_MODE_KEY);
-        } catch {
-          // Ignore
-        }
-      }
-    };
-    checkExpiry();
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') checkExpiry();
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-    const interval = setInterval(checkExpiry, 60 * 60 * 1000);
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-      clearInterval(interval);
-    };
-  }, [vaultSession, accessToken]);
-
   // Global Cmd/Ctrl + K shortcut
   useEffect(() => {
-    if (!sessionMode || isLocked) return;
+    if (!sessionMode) return;
     const onKeyDown = (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -257,7 +198,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [sessionMode, isLocked]);
+  }, [sessionMode]);
 
   // Listen for PWA install prompt
   useEffect(() => {
@@ -686,36 +627,18 @@ export default function App() {
   );
 
   const handleManualSync = async () => {
+    if (!accessToken) return;
     if (!navigator.onLine) {
       showToast('Still offline. Queued items will sync automatically when online.', 'info');
       return;
     }
-
-    let token = accessToken;
-    if (!token) {
-      try {
-        const res = await requestGoogleAccessToken({ prompt: '' });
-        token = res.accessToken;
-        setAccessToken(token);
-      } catch {
-        try {
-          const res = await requestGoogleAccessToken({ prompt: 'select_account' });
-          token = res.accessToken;
-          setAccessToken(token);
-        } catch (err) {
-          showToast(err?.message || 'Google Drive reconnect cancelled.', 'info');
-          return;
-        }
-      }
-    }
-
-    const flushed = await flushPendingQueue(token, { silent: true });
+    const flushed = await flushPendingQueue(accessToken, { silent: true });
     if (viewLevel === 'mla') {
-      await syncDriveRoot(token);
+      await syncDriveRoot(accessToken);
     } else if (viewLevel === 'work' && selectedMla) {
-      await syncDriveMla(token, selectedMla);
+      await syncDriveMla(accessToken, selectedMla);
     } else if (viewLevel === 'docs' && selectedWork) {
-      await syncDriveWork(token, selectedWork);
+      await syncDriveWork(accessToken, selectedWork);
     }
     showToast(
       flushed > 0
@@ -725,38 +648,24 @@ export default function App() {
     );
   };
 
-  // --- Auth Handlers (Unified Single Vault, 15-day Session) ---
+  // --- Auth Handlers ---
   const handleGoogleSignIn = async () => {
     setIsSigningIn(true);
     setAuthError('');
-    setSessionExpired(false);
     try {
       const { accessToken: token } = await requestGoogleAccessToken();
-      const profile = await fetchGoogleUserProfile(token).catch(() => null);
-      const savedSession = saveVaultSession({
-        email: profile?.email || '',
-        name: profile?.name || '',
-        picture: profile?.picture || '',
-        rootDriveId: rootDriveId || null,
-      });
-      setVaultSession(savedSession);
       setAccessToken(token);
-      setUser(profile);
       setSessionMode('drive');
-      setIsLocked(false);
       try {
         localStorage.removeItem(SESSION_MODE_KEY);
       } catch {
         // Ignore
       }
+      const profile = await fetchGoogleUserProfile(token).catch(() => null);
+      setUser(profile);
       await syncDriveRoot(token);
-      const updatedRoot = await getMeta('rootDriveId');
-      if (updatedRoot) {
-        updateVaultSessionDriveRoot(updatedRoot);
-        setVaultSession((prev) => (prev ? { ...prev, rootDriveId: updatedRoot } : prev));
-      }
       await flushPendingQueue(token, { silent: true });
-      showToast('Signed in for 15 days — Drive vault synced.', 'success');
+      showToast('Connected to Google Drive.', 'success');
     } catch (err) {
       setAuthError(err?.message || 'Google sign-in failed.');
       throw err;
@@ -765,31 +674,20 @@ export default function App() {
     }
   };
 
-  const handleVaultUnlocked = () => {
+  const handleLocalMode = () => {
     setAuthError('');
-    setIsLocked(false);
-    if (!sessionMode && vaultSession) {
-      setSessionMode('drive');
+    setAccessToken(null);
+    setUser(null);
+    setSessionMode('local');
+    try {
+      localStorage.setItem(SESSION_MODE_KEY, 'local');
+    } catch {
+      // Ignore
     }
-  };
-
-  const handleLockNow = () => {
-    setViewerDoc(null);
-    setShowCommandPalette(false);
-    setShowAddMla(false);
-    setShowAddWork(false);
-    setShowUploadModal(false);
-    setShowImportModal(false);
-    setShowVaultLockModal(false);
-    setDeleteTarget(null);
-    setIsLocked(true);
   };
 
   const handleSignOut = () => {
     if (accessToken) revokeGoogleToken(accessToken);
-    clearVaultSession();
-    setVaultSession(null);
-    setSessionExpired(false);
     setAccessToken(null);
     setUser(null);
     setRootDriveId(null);
@@ -800,7 +698,6 @@ export default function App() {
     setActiveFilter(DOC_CATEGORIES.ALL);
     setActiveStage('');
     setStatusFilter('All');
-    setIsLocked(false);
     try {
       localStorage.removeItem(SESSION_MODE_KEY);
     } catch {
@@ -883,8 +780,8 @@ export default function App() {
       let driveId = null;
       let pendingSync = false;
 
-      if (sessionMode === 'drive') {
-        if (!navigator.onLine || !accessToken) {
+      if (sessionMode === 'drive' && accessToken) {
+        if (!navigator.onLine) {
           pendingSync = true;
         } else {
           try {
@@ -946,8 +843,8 @@ export default function App() {
       let driveId = null;
       let pendingSync = false;
 
-      if (sessionMode === 'drive') {
-        if (!navigator.onLine || !accessToken) {
+      if (sessionMode === 'drive' && accessToken) {
+        if (!navigator.onLine) {
           pendingSync = true;
         } else {
           try {
@@ -1014,8 +911,8 @@ export default function App() {
     setSelectedWork(updated);
     await saveWork(updated);
 
-    if (sessionMode === 'drive') {
-      if (!navigator.onLine || !accessToken || !updated.driveId) {
+    if (sessionMode === 'drive' && accessToken) {
+      if (!navigator.onLine || !updated.driveId) {
         const queuedWork = { ...updated, pendingSync: true };
         setSelectedWork(queuedWork);
         await saveWork(queuedWork);
@@ -1068,8 +965,8 @@ export default function App() {
     const updated = await updateDocumentStageTag(doc.id, nextStageTag);
     if (!updated) return;
 
-    if (sessionMode === 'drive') {
-      if (!navigator.onLine || !accessToken || !updated.driveId) {
+    if (sessionMode === 'drive' && accessToken) {
+      if (!navigator.onLine || !updated.driveId) {
         await saveDocument({ ...updated, pendingSync: true });
         await removePendingUploadsByEntity(updated.id, ['doc_meta']);
         if (updated.driveId) {
@@ -1142,7 +1039,7 @@ export default function App() {
           let driveMeta = null;
           let pendingSync = false;
 
-          if (sessionMode === 'drive') {
+          if (sessionMode === 'drive' && accessToken) {
             if (!canUseDrive || !activeWork.driveId) {
               pendingSync = true;
             } else {
@@ -1307,7 +1204,7 @@ export default function App() {
           let driveId = null;
           let pendingSync = false;
 
-          if (sessionMode === 'drive') {
+          if (sessionMode === 'drive' && accessToken) {
             if (!canUseDrive) {
               pendingSync = true;
             } else {
@@ -1371,7 +1268,7 @@ export default function App() {
             let driveId = null;
             let pendingSync = false;
 
-            if (sessionMode === 'drive') {
+            if (sessionMode === 'drive' && accessToken) {
               if (!canUseDrive || !mlaRecord.driveId) {
                 pendingSync = true;
               } else {
@@ -1440,7 +1337,7 @@ export default function App() {
 
           let driveMetaFile = null;
           let docPendingSync = false;
-          if (sessionMode === 'drive') {
+          if (sessionMode === 'drive' && accessToken) {
             if (!canUseDrive || !workRecord.driveId) {
               docPendingSync = true;
             } else if (!existingDetailsDoc?.driveId) {
@@ -1638,30 +1535,17 @@ export default function App() {
     });
   }, [documents, activeFilter, activeStage, normalizedQuery]);
 
-  // --- Render Lock Screen (within 15-day session) or Google Login Screen ---
-  if (isLocked && lockConfig?.enabled && vaultSession) {
-    return (
-      <LockScreen
-        lockConfig={lockConfig}
-        session={vaultSession}
-        onUnlocked={handleVaultUnlocked}
-        onSignOutSwitchAccount={handleSignOut}
-      />
-    );
-  }
-
+  // --- Render Login Screen ---
   if (!sessionMode) {
     return (
       <LoginScreen
         onGoogleSignIn={handleGoogleSignIn}
+        onLocalMode={handleLocalMode}
         isSigningIn={isSigningIn}
         authError={authError}
-        sessionExpired={sessionExpired}
       />
     );
   }
-
-  const sessionDaysLeft = getSessionDaysRemaining(vaultSession);
 
   const sectionTitle =
     viewLevel === 'mla'
@@ -1705,8 +1589,6 @@ export default function App() {
         onGoRoot={handleGoRoot}
         onPrimaryAction={handlePrimaryAction}
         onOpenImport={() => setShowImportModal(true)}
-        lockEnabled={Boolean(lockConfig?.enabled)}
-        onOpenVaultLock={() => setShowVaultLockModal(true)}
         theme={theme}
         onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
         canInstall={Boolean(deferredPrompt)}
@@ -1717,7 +1599,6 @@ export default function App() {
         onCloseMobile={() => setMobileSidebarOpen(false)}
         user={user}
         syncMode={sessionMode}
-        sessionDaysLeft={sessionDaysLeft}
       />
 
       {/* Main Content Area */}
@@ -1754,7 +1635,6 @@ export default function App() {
           onPrimaryAction={handlePrimaryAction}
           onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
           syncMode={sessionMode}
-          hasDriveToken={Boolean(accessToken)}
           isOnline={isOnline}
           isSyncing={isSyncing}
           pendingCount={counts.pendingCount || 0}
@@ -2086,18 +1966,6 @@ export default function App() {
           defaultMlaName={selectedMla?.name || ''}
           onClose={() => setShowImportModal(false)}
           onImport={handleImportStructure}
-        />
-      )}
-
-      {showVaultLockModal && (
-        <VaultLockModal
-          lockConfig={lockConfig}
-          onConfigChange={(next) => {
-            setLockConfig(next);
-            if (!next?.enabled) setIsLocked(false);
-          }}
-          onLockNow={handleLockNow}
-          onClose={() => setShowVaultLockModal(false)}
         />
       )}
 
