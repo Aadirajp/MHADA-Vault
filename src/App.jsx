@@ -12,7 +12,10 @@ import {
   Loader2,
 } from 'lucide-react';
 import LoginScreen from './components/LoginScreen.jsx';
+import LockScreen from './components/LockScreen.jsx';
+import VaultLockModal from './components/VaultLockModal.jsx';
 import Sidebar from './components/Sidebar.jsx';
+import { getLockConfig } from './vaultLock.js';
 import TopBar from './components/TopBar.jsx';
 import CommandPalette from './components/CommandPalette.jsx';
 import ImportStructureModal from './components/ImportStructureModal.jsx';
@@ -103,6 +106,11 @@ export default function App() {
     }
   });
 
+  // Vault Lock state (WebAuthn Touch ID / Fingerprint + PBKDF2 password fallback)
+  const [lockConfig, setLockConfig] = useState(() => getLockConfig());
+  const [isLocked, setIsLocked] = useState(() => Boolean(getLockConfig()?.enabled));
+  const [forceGoogleLogin, setForceGoogleLogin] = useState(false);
+
   // Auth state: null (login) | 'local' | 'drive'
   const [sessionMode, setSessionMode] = useState(() => {
     try {
@@ -148,6 +156,7 @@ export default function App() {
   const [showAddWork, setShowAddWork] = useState(false);
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
+  const [showVaultLockModal, setShowVaultLockModal] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [viewerDoc, setViewerDoc] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -189,7 +198,7 @@ export default function App() {
 
   // Global Cmd/Ctrl + K shortcut
   useEffect(() => {
-    if (!sessionMode) return;
+    if (!sessionMode || isLocked) return;
     const onKeyDown = (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -198,7 +207,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [sessionMode]);
+  }, [sessionMode, isLocked]);
 
   // Listen for PWA install prompt
   useEffect(() => {
@@ -656,6 +665,8 @@ export default function App() {
       const { accessToken: token } = await requestGoogleAccessToken();
       setAccessToken(token);
       setSessionMode('drive');
+      setIsLocked(false);
+      setForceGoogleLogin(false);
       try {
         localStorage.removeItem(SESSION_MODE_KEY);
       } catch {
@@ -675,15 +686,49 @@ export default function App() {
   };
 
   const handleLocalMode = () => {
+    // Never bypass an active Vault Lock via the Google login screen fallback
+    if (lockConfig?.enabled) {
+      setForceGoogleLogin(false);
+      setIsLocked(true);
+      return;
+    }
     setAuthError('');
     setAccessToken(null);
     setUser(null);
     setSessionMode('local');
+    setForceGoogleLogin(false);
     try {
       localStorage.setItem(SESSION_MODE_KEY, 'local');
     } catch {
       // Ignore
     }
+  };
+
+  const handleVaultUnlocked = () => {
+    setAuthError('');
+    setIsLocked(false);
+    setForceGoogleLogin(false);
+    if (!sessionMode) {
+      setSessionMode('local');
+      try {
+        localStorage.setItem(SESSION_MODE_KEY, 'local');
+      } catch {
+        // Ignore
+      }
+    }
+  };
+
+  const handleLockNow = () => {
+    setViewerDoc(null);
+    setShowCommandPalette(false);
+    setShowAddMla(false);
+    setShowAddWork(false);
+    setShowUploadModal(false);
+    setShowImportModal(false);
+    setShowVaultLockModal(false);
+    setDeleteTarget(null);
+    setForceGoogleLogin(false);
+    setIsLocked(true);
   };
 
   const handleSignOut = () => {
@@ -698,6 +743,10 @@ export default function App() {
     setActiveFilter(DOC_CATEGORIES.ALL);
     setActiveStage('');
     setStatusFilter('All');
+    setForceGoogleLogin(false);
+    if (lockConfig?.enabled) {
+      setIsLocked(true);
+    }
     try {
       localStorage.removeItem(SESSION_MODE_KEY);
     } catch {
@@ -1535,8 +1584,18 @@ export default function App() {
     });
   }, [documents, activeFilter, activeStage, normalizedQuery]);
 
-  // --- Render Login Screen ---
-  if (!sessionMode) {
+  // --- Render Lock Screen or Login Screen ---
+  if (isLocked && lockConfig?.enabled && !forceGoogleLogin) {
+    return (
+      <LockScreen
+        lockConfig={lockConfig}
+        onUnlocked={handleVaultUnlocked}
+        onUseGoogleLogin={() => setForceGoogleLogin(true)}
+      />
+    );
+  }
+
+  if (!sessionMode || forceGoogleLogin) {
     return (
       <LoginScreen
         onGoogleSignIn={handleGoogleSignIn}
@@ -1589,6 +1648,8 @@ export default function App() {
         onGoRoot={handleGoRoot}
         onPrimaryAction={handlePrimaryAction}
         onOpenImport={() => setShowImportModal(true)}
+        lockEnabled={Boolean(lockConfig?.enabled)}
+        onOpenVaultLock={() => setShowVaultLockModal(true)}
         theme={theme}
         onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
         canInstall={Boolean(deferredPrompt)}
@@ -1966,6 +2027,18 @@ export default function App() {
           defaultMlaName={selectedMla?.name || ''}
           onClose={() => setShowImportModal(false)}
           onImport={handleImportStructure}
+        />
+      )}
+
+      {showVaultLockModal && (
+        <VaultLockModal
+          lockConfig={lockConfig}
+          onConfigChange={(next) => {
+            setLockConfig(next);
+            if (!next?.enabled) setIsLocked(false);
+          }}
+          onLockNow={handleLockNow}
+          onClose={() => setShowVaultLockModal(false)}
         />
       )}
 
