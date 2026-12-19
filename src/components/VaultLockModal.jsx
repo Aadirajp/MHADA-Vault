@@ -261,14 +261,14 @@ export default function VaultLockModal({
                 htmlFor="new-vault-pwd"
                 className="mb-1.5 block text-[12.5px] font-medium text-[#3C3A35] dark:text-[#D5D2CA]"
               >
-                Vault Password (Fallback)
+                Vault PIN / Password (Fallback)
               </label>
               <input
                 id="new-vault-pwd"
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="At least 4 characters"
+                placeholder="e.g. 4–6 digit PIN or password"
                 autoComplete="new-password"
                 required
                 className="h-10 w-full rounded-lg border border-[#E6E5E0] bg-[#F7F7F5] px-3 text-[13.5px] text-[#1C1B18] placeholder-[#9A978F] outline-none focus:border-[#D9621F] focus:bg-white dark:border-[#2A2927] dark:bg-[#121110] dark:text-[#F4F3EF] dark:placeholder-[#66645E] dark:focus:border-[#D9621F] dark:focus:bg-[#181715]"
@@ -280,7 +280,7 @@ export default function VaultLockModal({
                 htmlFor="confirm-vault-pwd"
                 className="mb-1.5 block text-[12.5px] font-medium text-[#3C3A35] dark:text-[#D5D2CA]"
               >
-                Confirm Password
+                Confirm PIN / Password
               </label>
               <input
                 id="confirm-vault-pwd"
@@ -319,7 +319,7 @@ export default function VaultLockModal({
             </label>
 
             <p className="text-[11px] leading-relaxed text-[#8A877F] dark:text-[#787670]">
-              Stored securely on this device using salted PBKDF2-SHA256 &amp; WebAuthn. Unlocks your vault for the full 15-day session without repeating Google login.
+              Stored on this device using salted PBKDF2-SHA256 &amp; device-bound WebAuthn. Tip: if Bitwarden intercepts Touch ID on Mac, pause Bitwarden&apos;s passkey prompt for this site.
             </p>
 
             <div className="flex items-center justify-end gap-2 pt-1">

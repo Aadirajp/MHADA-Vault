@@ -122,7 +122,7 @@ export default function App() {
     Boolean(getLockConfig()?.enabled && initialSessionState.session)
   );
 
-  // Unified Auth state: null (login screen) | 'drive' (15-day Google-linked vault) | 'offline' (same vault offline)
+  // Unified Auth state: null (Google login required) | 'drive' (15-day Google-linked vault, works online & offline)
   const [sessionMode, setSessionMode] = useState(() => {
     if (initialSessionState.session) return 'drive';
     return null;
@@ -765,23 +765,11 @@ export default function App() {
     }
   };
 
-  const handleOfflineAccess = () => {
-    setAuthError('');
-    setSessionExpired(false);
-    setSessionMode('offline');
-    setIsLocked(false);
-    try {
-      localStorage.setItem(SESSION_MODE_KEY, 'offline');
-    } catch {
-      // Ignore
-    }
-  };
-
   const handleVaultUnlocked = () => {
     setAuthError('');
     setIsLocked(false);
-    if (!sessionMode) {
-      setSessionMode(vaultSession ? 'drive' : 'offline');
+    if (!sessionMode && vaultSession) {
+      setSessionMode('drive');
     }
   };
 
@@ -1666,7 +1654,6 @@ export default function App() {
     return (
       <LoginScreen
         onGoogleSignIn={handleGoogleSignIn}
-        onOfflineAccess={handleOfflineAccess}
         isSigningIn={isSigningIn}
         authError={authError}
         sessionExpired={sessionExpired}

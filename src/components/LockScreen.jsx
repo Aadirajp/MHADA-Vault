@@ -89,8 +89,8 @@ export default function LockScreen({ lockConfig, session, onUnlocked, onSignOutS
           </h1>
           <p className="mt-1.5 text-[13px] leading-relaxed text-[#6E6C66] dark:text-[#9C9A94]">
             {hasBiometric
-              ? `Unlock with ${bioLabel} or your vault password.`
-              : 'Enter your vault password to continue.'}
+              ? `Unlock with ${bioLabel} or your PIN / password.`
+              : 'Enter your PIN / password to open your vault.'}
           </p>
           {session?.email && (
             <div className="mt-3 inline-flex max-w-full items-center gap-1.5 rounded-full border border-[#E6E5E0] bg-[#F7F7F5] px-2.5 py-1 text-[11.5px] text-[#5A5852] dark:border-[#2A2927] dark:bg-[#121110] dark:text-[#A5A39C]">
@@ -140,7 +140,7 @@ export default function LockScreen({ lockConfig, session, onUnlocked, onSignOutS
                 className="flex h-9 w-full items-center justify-center gap-1.5 rounded-xl text-[12.5px] font-medium text-[#5A5852] transition-colors hover:bg-[#F7F7F5] hover:text-[#1C1B18] dark:text-[#A5A39C] dark:hover:bg-[#201F1D] dark:hover:text-[#F4F3EF]"
               >
                 <Lock className="h-3.5 w-3.5" />
-                Use password instead
+                Use PIN / password instead
               </button>
             )}
           </div>
@@ -153,7 +153,7 @@ export default function LockScreen({ lockConfig, session, onUnlocked, onSignOutS
               <div className="relative flex items-center py-0.5">
                 <div className="flex-grow border-t border-[#E6E5E0] dark:border-[#2A2927]" />
                 <span className="mx-3 text-[10.5px] font-medium uppercase tracking-wider text-[#95928A] dark:text-[#6E6C66]">
-                  Password fallback
+                  PIN / Password
                 </span>
                 <div className="flex-grow border-t border-[#E6E5E0] dark:border-[#2A2927]" />
               </div>
@@ -161,7 +161,7 @@ export default function LockScreen({ lockConfig, session, onUnlocked, onSignOutS
 
             <div>
               <label htmlFor="vault-unlock-password" className="sr-only">
-                Vault Password
+                Vault PIN or Password
               </label>
               <input
                 ref={inputRef}
@@ -169,7 +169,7 @@ export default function LockScreen({ lockConfig, session, onUnlocked, onSignOutS
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter vault password"
+                placeholder="Enter PIN or password"
                 autoComplete="current-password"
                 className="h-10 w-full rounded-xl border border-[#E6E5E0] bg-[#F7F7F5] px-3.5 text-[13.5px] text-[#1C1B18] placeholder-[#9A978F] outline-none transition-colors focus:border-[#D9621F] focus:bg-white dark:border-[#2A2927] dark:bg-[#121110] dark:text-[#F4F3EF] dark:placeholder-[#66645E] dark:focus:border-[#D9621F] dark:focus:bg-[#181715]"
               />

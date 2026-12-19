@@ -1,10 +1,9 @@
 import React, { useState } from 'react';
-import { HardDrive, ShieldCheck, AlertCircle, Loader2, ArrowRight } from 'lucide-react';
+import { ShieldCheck, AlertCircle, Loader2 } from 'lucide-react';
 import { isGoogleAuthConfigured } from '../googleDrive.js';
 
 export default function LoginScreen({
   onGoogleSignIn,
-  onOfflineAccess,
   isSigningIn,
   authError,
   sessionExpired,
@@ -59,7 +58,7 @@ export default function LoginScreen({
           </div>
         )}
 
-        {/* Actions */}
+        {/* Google Sign-In Action */}
         <div className="mt-7 space-y-3">
           <button
             type="button"
@@ -91,31 +90,12 @@ export default function LoginScreen({
               <code className="font-mono text-[11px]">.env</code> to enable Drive sync.
             </p>
           )}
-
-          <div className="relative flex items-center py-1">
-            <div className="flex-grow border-t border-[#E6E5E0] dark:border-[#2A2927]" />
-            <span className="mx-3 text-[11px] font-medium uppercase tracking-wider text-[#95928A] dark:text-[#6E6C66]">
-              or
-            </span>
-            <div className="flex-grow border-t border-[#E6E5E0] dark:border-[#2A2927]" />
-          </div>
-
-          <button
-            type="button"
-            onClick={onOfflineAccess}
-            disabled={isSigningIn}
-            className="flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#E6E5E0] bg-[#F7F7F5] px-4 text-[13px] font-medium text-[#3C3A35] transition-colors hover:bg-[#EEEDE8] dark:border-[#2A2927] dark:bg-[#121110] dark:text-[#DDDAD2] dark:hover:bg-[#1F1E1C]"
-          >
-            <HardDrive className="h-3.5 w-3.5 text-[#0F766E] dark:text-[#2DD4BF]" />
-            Open Offline (Same Vault)
-            <ArrowRight className="h-3.5 w-3.5 opacity-60" />
-          </button>
         </div>
 
         {/* Footer note */}
         <div className="mt-7 flex items-center justify-center gap-1.5 border-t border-[#E6E5E0] pt-4 text-[11.5px] text-[#85827A] dark:border-[#2A2927] dark:text-[#7E7C76]">
-          <ShieldCheck className="h-3.5 w-3.5 text-[#0F766E] dark:text-[#2DD4BF]" />
-          <span>15-day session · Single Drive-synced vault</span>
+          <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#0F766E] dark:text-[#2DD4BF]" />
+          <span>15-day session · Fingerprint or PIN unlock</span>
         </div>
       </div>
     </div>
