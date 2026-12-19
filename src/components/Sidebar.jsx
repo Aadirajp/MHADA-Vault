@@ -47,6 +47,7 @@ export default function Sidebar({
   onCloseMobile,
   user,
   syncMode,
+  sessionDaysLeft,
 }) {
   const primaryLabel =
     viewLevel === 'mla' ? 'Add MLA' : viewLevel === 'work' ? 'Add Work' : 'Upload File';
@@ -199,8 +200,16 @@ export default function Sidebar({
       {/* Bottom Controls */}
       <div className="shrink-0 border-t border-[#E6E5E0] p-2.5 dark:border-[#2A2927]">
         {user?.email && syncMode === 'drive' && (
-          <div className="mb-1.5 truncate px-2.5 py-1 text-[11px] text-[#7D7A72] dark:text-[#8E8C85]">
-            {user.email}
+          <div className="mb-1.5 flex items-center justify-between gap-2 px-2.5 py-1 text-[11px] text-[#7D7A72] dark:text-[#8E8C85]">
+            <span className="truncate">{user.email}</span>
+            {sessionDaysLeft > 0 && (
+              <span
+                className="shrink-0 tabular-nums text-[#0F766E] dark:text-[#2DD4BF]"
+                title="Auto-logout after 15 days from Google Sign-In"
+              >
+                {sessionDaysLeft}d left
+              </span>
+            )}
           </div>
         )}
 

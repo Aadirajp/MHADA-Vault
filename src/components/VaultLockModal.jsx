@@ -319,7 +319,7 @@ export default function VaultLockModal({
             </label>
 
             <p className="text-[11px] leading-relaxed text-[#8A877F] dark:text-[#787670]">
-              Stored locally on this device using salted PBKDF2-SHA256 & WebAuthn. Unlocks your local archive directly without repeating Google login.
+              Stored securely on this device using salted PBKDF2-SHA256 &amp; WebAuthn. Unlocks your vault for the full 15-day session without repeating Google login.
             </p>
 
             <div className="flex items-center justify-end gap-2 pt-1">

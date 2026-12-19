@@ -4,9 +4,10 @@ import {
   verifyBiometricCredential,
   verifyVaultPassword,
   getDeviceBiometricLabel,
+  getSessionDaysRemaining,
 } from '../vaultLock.js';
 
-export default function LockScreen({ lockConfig, onUnlocked, onUseGoogleLogin }) {
+export default function LockScreen({ lockConfig, session, onUnlocked, onSignOutSwitchAccount }) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [isVerifyingBio, setIsVerifyingBio] = useState(false);
@@ -16,6 +17,7 @@ export default function LockScreen({ lockConfig, onUnlocked, onUseGoogleLogin })
 
   const hasBiometric = Boolean(lockConfig?.credentialId);
   const bioLabel = lockConfig?.biometricLabel || getDeviceBiometricLabel();
+  const daysLeft = getSessionDaysRemaining(session);
 
   useEffect(() => {
     if (showPasswordForm) {
@@ -87,9 +89,18 @@ export default function LockScreen({ lockConfig, onUnlocked, onUseGoogleLogin })
           </h1>
           <p className="mt-1.5 text-[13px] leading-relaxed text-[#6E6C66] dark:text-[#9C9A94]">
             {hasBiometric
-              ? `Unlock your local archive with ${bioLabel} or your vault password.`
-              : 'Enter your vault password to access your local archive.'}
+              ? `Unlock with ${bioLabel} or your vault password.`
+              : 'Enter your vault password to continue.'}
           </p>
+          {session?.email && (
+            <div className="mt-3 inline-flex max-w-full items-center gap-1.5 rounded-full border border-[#E6E5E0] bg-[#F7F7F5] px-2.5 py-1 text-[11.5px] text-[#5A5852] dark:border-[#2A2927] dark:bg-[#121110] dark:text-[#A5A39C]">
+              <span className="truncate font-medium">{session.email}</span>
+              <span className="shrink-0 text-[#95928A] dark:text-[#6E6C66]">·</span>
+              <span className="shrink-0 tabular-nums text-[#0F766E] dark:text-[#2DD4BF]">
+                {daysLeft}d left
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Error */}
@@ -192,10 +203,10 @@ export default function LockScreen({ lockConfig, onUnlocked, onUseGoogleLogin })
         <div className="mt-6 border-t border-[#E6E5E0] pt-4 text-center dark:border-[#2A2927]">
           <button
             type="button"
-            onClick={onUseGoogleLogin}
+            onClick={onSignOutSwitchAccount}
             className="text-[12px] font-medium text-[#7A776F] transition-colors hover:text-[#1C1B18] dark:text-[#8E8C85] dark:hover:text-[#F4F3EF]"
           >
-            Sign in with Google instead
+            Sign out &amp; switch Google account
           </button>
         </div>
       </div>

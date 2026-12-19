@@ -25,6 +25,7 @@ export default function TopBar({
   onPrimaryAction,
   onOpenMobileSidebar,
   syncMode,
+  hasDriveToken,
   isOnline,
   isSyncing,
   pendingCount,
@@ -166,21 +167,31 @@ export default function TopBar({
         <div
           className="hidden items-center gap-1.5 rounded-full border border-[#E6E5E0] bg-[#F7F7F5] px-2.5 py-1 text-[11.5px] font-medium text-[#5A5852] sm:flex dark:border-[#2A2927] dark:bg-[#121110] dark:text-[#A5A39C]"
           title={
-            syncMode === 'drive'
-              ? 'IndexedDB local cache mirrored to Google Drive'
-              : 'Stored locally on this device in IndexedDB'
+            syncMode === 'drive' && hasDriveToken
+              ? 'Single vault synced with Google Drive and cached offline'
+              : syncMode === 'drive'
+                ? 'Signed in (15-day session). Click Sync Now to refresh Google Drive token.'
+                : 'Single vault cached offline on this device'
           }
         >
           <span
             className={`h-1.5 w-1.5 rounded-full ${
               pendingCount > 0
                 ? 'bg-amber-500'
-                : syncMode === 'drive'
+                : syncMode === 'drive' && hasDriveToken
                   ? 'bg-[#0F766E] dark:bg-[#2DD4BF]'
-                  : 'bg-[#D9621F]'
+                  : syncMode === 'drive'
+                    ? 'bg-amber-500'
+                    : 'bg-[#D9621F]'
             }`}
           />
-          <span>{syncMode === 'drive' ? 'Local + Drive' : 'Local Mode'}</span>
+          <span>
+            {syncMode === 'drive' && hasDriveToken
+              ? 'Drive Synced'
+              : syncMode === 'drive'
+                ? 'Sync Paused'
+                : 'Offline'}
+          </span>
         </div>
 
         {syncMode === 'drive' && (
@@ -189,18 +200,22 @@ export default function TopBar({
             onClick={onManualSync}
             disabled={isSyncing}
             title={
-              pendingCount > 0
-                ? `Sync ${pendingCount} queued item(s) to Google Drive`
-                : 'Sync now with Google Drive'
+              !hasDriveToken
+                ? 'Reconnect Google Drive (keeps your 15-day vault session active)'
+                : pendingCount > 0
+                  ? `Sync ${pendingCount} queued item(s) to Google Drive`
+                  : 'Sync now with Google Drive'
             }
             className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium transition-colors disabled:opacity-60 ${
-              pendingCount > 0
+              pendingCount > 0 || (!hasDriveToken && isOnline)
                 ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300'
                 : 'border-[#E6E5E0] bg-white text-[#4B4944] hover:bg-[#F7F7F5] dark:border-[#2A2927] dark:bg-[#121110] dark:text-[#C5C3BC] dark:hover:bg-[#201F1D]'
             }`}
           >
             <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-            <span className="hidden xl:inline">Sync Now</span>
+            <span className="hidden xl:inline">
+              {!hasDriveToken && isOnline ? 'Reconnect' : 'Sync Now'}
+            </span>
             {pendingCount > 0 && (
               <span className="rounded-full bg-amber-600 px-1.5 py-0 text-[10px] font-semibold tabular-nums text-white dark:bg-amber-500 dark:text-[#121110]">
                 {pendingCount}

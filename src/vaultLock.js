@@ -1,5 +1,77 @@
 const LOCK_STORAGE_KEY = 'mhada-vault-lock';
+const SESSION_STORAGE_KEY = 'mhada-vault-session';
 const PBKDF2_ITERATIONS = 150000;
+export const SESSION_TTL_DAYS = 15;
+export const SESSION_TTL_MS = SESSION_TTL_DAYS * 24 * 60 * 60 * 1000;
+
+// --- 15-Day Persistent Vault Session ---
+export function saveVaultSession({ email = '', name = '', picture = '', rootDriveId = null } = {}) {
+  const now = Date.now();
+  const session = {
+    email,
+    name,
+    picture,
+    rootDriveId,
+    loggedInAt: now,
+    expiresAt: now + SESSION_TTL_MS,
+  };
+  try {
+    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+  } catch {
+    // Ignore storage errors
+  }
+  return session;
+}
+
+export function updateVaultSessionDriveRoot(rootDriveId) {
+  const current = readRawVaultSession();
+  if (!current || Date.now() >= current.expiresAt) return;
+  try {
+    localStorage.setItem(
+      SESSION_STORAGE_KEY,
+      JSON.stringify({ ...current, rootDriveId })
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function readRawVaultSession() {
+  try {
+    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || !parsed.expiresAt) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function getVaultSessionState() {
+  const parsed = readRawVaultSession();
+  if (!parsed) return { session: null, expired: false };
+  if (Date.now() >= Number(parsed.expiresAt)) {
+    clearVaultSession();
+    return { session: null, expired: true };
+  }
+  return { session: parsed, expired: false };
+}
+
+export function getSessionDaysRemaining(session) {
+  if (!session?.expiresAt) return 0;
+  const remainingMs = Number(session.expiresAt) - Date.now();
+  if (remainingMs <= 0) return 0;
+  return Math.max(1, Math.ceil(remainingMs / (24 * 60 * 60 * 1000)));
+}
+
+export function clearVaultSession() {
+  try {
+    localStorage.removeItem(SESSION_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function bufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);

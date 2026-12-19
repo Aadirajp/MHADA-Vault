@@ -2,7 +2,13 @@ import React, { useState } from 'react';
 import { HardDrive, ShieldCheck, AlertCircle, Loader2, ArrowRight } from 'lucide-react';
 import { isGoogleAuthConfigured } from '../googleDrive.js';
 
-export default function LoginScreen({ onGoogleSignIn, onLocalMode, isSigningIn, authError }) {
+export default function LoginScreen({
+  onGoogleSignIn,
+  onOfflineAccess,
+  isSigningIn,
+  authError,
+  sessionExpired,
+}) {
   const [localError, setLocalError] = useState('');
   const googleConfigured = isGoogleAuthConfigured();
 
@@ -36,6 +42,14 @@ export default function LoginScreen({ onGoogleSignIn, onLocalMode, isSigningIn, 
             Structured archive for MLA works, sanction orders, estimates, and site records.
           </p>
         </div>
+
+        {/* Session Expired Notice */}
+        {sessionExpired && !displayError && (
+          <div className="mt-5 flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[12.5px] leading-snug text-amber-800 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-300">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>Your 15-day session expired. Sign in with Google to renew access.</span>
+          </div>
+        )}
 
         {/* Auth Error */}
         {displayError && (
@@ -88,12 +102,12 @@ export default function LoginScreen({ onGoogleSignIn, onLocalMode, isSigningIn, 
 
           <button
             type="button"
-            onClick={onLocalMode}
+            onClick={onOfflineAccess}
             disabled={isSigningIn}
             className="flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#E6E5E0] bg-[#F7F7F5] px-4 text-[13px] font-medium text-[#3C3A35] transition-colors hover:bg-[#EEEDE8] dark:border-[#2A2927] dark:bg-[#121110] dark:text-[#DDDAD2] dark:hover:bg-[#1F1E1C]"
           >
             <HardDrive className="h-3.5 w-3.5 text-[#0F766E] dark:text-[#2DD4BF]" />
-            Continue in Local Vault Mode
+            Open Offline (Same Vault)
             <ArrowRight className="h-3.5 w-3.5 opacity-60" />
           </button>
         </div>
@@ -101,7 +115,7 @@ export default function LoginScreen({ onGoogleSignIn, onLocalMode, isSigningIn, 
         {/* Footer note */}
         <div className="mt-7 flex items-center justify-center gap-1.5 border-t border-[#E6E5E0] pt-4 text-[11.5px] text-[#85827A] dark:border-[#2A2927] dark:text-[#7E7C76]">
           <ShieldCheck className="h-3.5 w-3.5 text-[#0F766E] dark:text-[#2DD4BF]" />
-          <span>Offline-first IndexedDB storage · Optional Drive mirroring</span>
+          <span>15-day session · Single Drive-synced vault</span>
         </div>
       </div>
     </div>
